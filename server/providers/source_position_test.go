@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"strings"
 	"testing"
 
 	goparser "github.com/ayanozturk/tusk/diag"
@@ -201,5 +202,21 @@ func TestByteSpanFromRunePositionsMatchesDiag(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func BenchmarkPositionFromByteOffsetLongLine(b *testing.B) {
+	for _, tc := range []struct{ name, prefix string }{{"ASCII", "a"}, {"Unicode", "🙂"}} {
+		b.Run(tc.name, func(b *testing.B) {
+			source := "<?php " + tc.prefix + strings.Repeat("a", 64*1024)
+			m := newSourcePositionMapper(source)
+			b.ReportAllocs()
+			for b.Loop() {
+				got := m.positionFromByteOffset(len(source))
+				if got.Character == 0 {
+					b.Fatal("empty position")
+				}
+			}
+		})
 	}
 }

@@ -15,16 +15,20 @@ import (
 type sourcePositionMapper struct {
 	source     string
 	lineStarts []int
+	asciiOnly  bool
 }
 
 func newSourcePositionMapper(source string) sourcePositionMapper {
 	starts := []int{0}
+	asciiOnly := true
 	for index := 0; index < len(source); index++ {
 		if source[index] == '\n' {
 			starts = append(starts, index+1)
+		} else if source[index] >= utf8.RuneSelf {
+			asciiOnly = false
 		}
 	}
-	return sourcePositionMapper{source: source, lineStarts: starts}
+	return sourcePositionMapper{source: source, lineStarts: starts, asciiOnly: asciiOnly}
 }
 
 func (m sourcePositionMapper) pointRange(line, column int) lsp.Range {
@@ -60,6 +64,9 @@ func (m sourcePositionMapper) position(line, column int) (lsp.Position, bool) {
 	}
 
 	targetRune := column - 1
+	if m.asciiOnly {
+		return lsp.Position{Line: uint32(lineIndex), Character: uint32(min(targetRune, len(lineText)))}, targetRune <= len(lineText)
+	}
 	runeIndex := 0
 	utf16Column := 0
 	for _, value := range lineText {
@@ -88,6 +95,15 @@ func (m sourcePositionMapper) positionFromByteOffset(offset int) lsp.Position {
 		offset = len(m.source)
 	}
 	line := sort.Search(len(m.lineStarts), func(i int) bool { return m.lineStarts[i] > offset }) - 1
+	if m.asciiOnly {
+		// An ASCII byte is one UTF-16 unit, except that CR in a CRLF
+		// is not part of the line's text.
+		column := offset - m.lineStarts[line]
+		if column > 0 && offset < len(m.source) && m.source[offset] == '\n' && m.source[offset-1] == '\r' {
+			column--
+		}
+		return lsp.Position{Line: uint32(line), Character: uint32(column)}
+	}
 	column := 0
 	for i := m.lineStarts[line]; i < offset; {
 		if m.source[i] == '\r' && i+1 == offset && offset < len(m.source) && m.source[offset] == '\n' {
@@ -168,6 +184,12 @@ func (m sourcePositionMapper) runePositionToByte(line, column int) (int, bool) {
 		lineEnd--
 	}
 	target := column - 1
+	if m.asciiOnly {
+		if target > lineEnd-lineStart {
+			return 0, false
+		}
+		return lineStart + target, true
+	}
 	for offset, count := lineStart, 0; ; {
 		if count == target {
 			return offset, true
