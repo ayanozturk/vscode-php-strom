@@ -421,7 +421,11 @@ async function ensureExecutable(targetPath: string, platform: NodeJS.Platform): 
     return;
   }
 
-  await fs.chmod(targetPath, 0o755);
+  try {
+    await fs.access(targetPath, fs.constants.X_OK);
+  } catch {
+    await fs.chmod(targetPath, 0o755);
+  }
 }
 
 function getConfiguration(): Record<string, unknown> {
