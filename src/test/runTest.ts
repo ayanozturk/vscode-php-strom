@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath, runTests } from '@vscode/test-electron';
+import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath, runTests } from '@vscode/test-electron';
 
 const version = '1.89.1';
 const checkout = path.resolve(__dirname, '../..');
@@ -16,15 +16,15 @@ async function runInstalledVsix(vsix: string): Promise<void> {
       version: string;
     };
     const executable = await downloadAndUnzipVSCode(version);
-    const [cli, ...cliPrefix] = resolveCliArgsFromVSCodeExecutablePath(executable);
+    const cli = resolveCliPathFromVSCodeExecutablePath(executable);
     const extensions = path.join(scratch, 'extensions');
     const profile = ['--user-data-dir', path.join(scratch, 'profile'), '--extensions-dir', extensions];
-    const cliOutput = execFileSync(cli, [...cliPrefix, ...profile, '--install-extension', path.resolve(vsix)], {
+    const cliOutput = execFileSync(cli, [...profile, '--install-extension', path.resolve(vsix)], {
       encoding: 'utf8',
       timeout: 60_000,
     });
     console.log(cliOutput);
-    const installed = execFileSync(cli, [...cliPrefix, ...profile, '--list-extensions', '--show-versions'], {
+    const installed = execFileSync(cli, [...profile, '--list-extensions', '--show-versions'], {
       encoding: 'utf8',
       timeout: 60_000,
     }).trim().toLowerCase();
