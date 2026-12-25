@@ -23,7 +23,7 @@ import (
 
 var analysisSourceLocks [64]sync.Mutex
 
-func runAnalysisRulesForSource(filename, text string, nodes []ast.Node, parsed *syntax.ParseResult, ctx *analyse.AnalysisContext) []analyse.AnalysisIssue {
+func runAnalysisRulesForSource(filename string, source []byte, nodes []ast.Node, parsed *syntax.ParseResult, ctx *analyse.AnalysisContext) []analyse.AnalysisIssue {
 	if isVendoredAnalysisPath(filename) {
 		return nil
 	}
@@ -31,10 +31,8 @@ func runAnalysisRulesForSource(filename, text string, nodes []ast.Node, parsed *
 	lock.Lock()
 	defer lock.Unlock()
 
-	source := []byte(text)
 	sharedcache.StoreCachedFileContent(filename, source)
 	defer sharedcache.DeleteCachedFileContent(filename)
-	defer sharedcache.DeleteCachedLines(source)
 
 	ctx.Content = source
 	// Prefer the ParseAndLower result that owned lowering + facts so the fused
@@ -243,7 +241,7 @@ func (r workspaceSymbolResolver) ConstantExists(name string) bool {
 		return false
 	}
 	idx := r.idx.GetIndex()
-	for _, candidate := range resolveWorkspaceTypeCandidates(name) {
+	if candidate := normalizeWorkspaceTypeCandidate(name); candidate != "" {
 		if sym := idx.GetByFQN(candidate); sym != nil && sym.Kind == indexer.KindConstant {
 			return true
 		}
@@ -512,7 +510,7 @@ func (r workspaceSymbolResolver) ResolveFunction(name string) (analyse.ResolvedF
 		return analyse.ResolvedFunction{}, false
 	}
 	idx := r.idx.GetIndex()
-	for _, candidate := range resolveWorkspaceTypeCandidates(name) {
+	if candidate := normalizeWorkspaceTypeCandidate(name); candidate != "" {
 		if sym := idx.GetByFQN(candidate); sym != nil && sym.Kind == indexer.KindFunction {
 			return resolvedFunction(sym), true
 		}
@@ -539,7 +537,7 @@ func (r workspaceSymbolResolver) resolveClassSymbol(name string) (*indexer.Symbo
 	}
 
 	idx := r.idx.GetIndex()
-	for _, candidate := range resolveWorkspaceTypeCandidates(name) {
+	if candidate := normalizeWorkspaceTypeCandidate(name); candidate != "" {
 		sym := idx.GetByFQN(candidate)
 		if sym != nil && isClassLikeKind(sym.Kind) {
 			return sym, true
@@ -570,26 +568,20 @@ func (r workspaceSymbolResolver) resolveClassSymbol(name string) (*indexer.Symbo
 	return nil, false
 }
 
-func resolveWorkspaceTypeCandidates(name string) []string {
+func normalizeWorkspaceTypeCandidate(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
+		return ""
+	}
+	return ensureLeadingSlash(name)
+}
+
+func resolveWorkspaceTypeCandidates(name string) []string {
+	candidate := normalizeWorkspaceTypeCandidate(name)
+	if candidate == "" {
 		return nil
 	}
-
-	seen := make(map[string]struct{}, 2)
-	var candidates []string
-	appendCandidate := func(value string) {
-		value = ensureLeadingSlash(value)
-		if _, ok := seen[value]; ok {
-			return
-		}
-		seen[value] = struct{}{}
-		candidates = append(candidates, value)
-	}
-
-	appendCandidate(name)
-	appendCandidate(strings.TrimPrefix(name, `\`))
-	return candidates
+	return []string{candidate}
 }
 
 func resolvedMethod(sym *indexer.Symbol) analyse.ResolvedMethod {
@@ -731,12 +723,20 @@ func (p *DiagnosticsProvider) analyseParsed(cacheKey, filename, text string, nod
 	suppressions := collectInlineDiagnosticSuppressions(text)
 	positions := newSourcePositionMapper(text)
 
+	var source []byte
+	if parsed != nil && parsed.File != nil && len(parsed.File.Source) == len(text) {
+		source = parsed.File.Source
+	} else {
+		source = []byte(text)
+	}
+	defer sharedcache.DeleteCachedLines(source)
+
 	// Run analysis rules (assignment-in-condition, empty statements, etc.)
 	analysisCtx := p.cache.analysisContextForFile(p.idx, cacheKey, filename, text, nodes)
 	analysisCtx.PHPVersion = p.cfg.PHPVersion
 	analysisCtx.AnalysisLevel = p.cfg.AnalysisLevel
 	analysisCtx.DisabledIssueCodes = p.cfg.disabledAnalysisIssueCodes()
-	for _, issue := range analyse.FilterIssues(runAnalysisRulesForSource(filename, text, nodes, parsed, analysisCtx), p.cfg.DiagnosticsOverrides) {
+	for _, issue := range analyse.FilterIssues(runAnalysisRulesForSource(filename, source, nodes, parsed, analysisCtx), p.cfg.DiagnosticsOverrides) {
 		// nil source skips AsDiagnostic's per-issue rescan of the whole
 		// document; the span comes from the mapper's line table instead.
 		d := issue.AsDiagnostic(nil, "phpstrom")
@@ -745,7 +745,7 @@ func (p *DiagnosticsProvider) analyseParsed(cacheKey, filename, text string, nod
 	}
 
 	if !p.cfg.DisabledAnalysis.Style && !isVendoredAnalysisPath(filename) {
-		for _, issue := range style.FilterIssues(style.RunSelectedRules(filename, []byte(text), nodes, []string{"all"}), p.cfg.DiagnosticsOverrides) {
+		for _, issue := range style.FilterIssues(style.RunSelectedRules(filename, source, nodes, []string{"all"}), p.cfg.DiagnosticsOverrides) {
 			d := issue.AsDiagnostic(nil, "phpstrom")
 			d.Span = positions.byteSpanFromRunePositions(issue.Line, issue.Column, issue.EndLine, issue.EndColumn)
 			diagnostics = append(diagnostics, d)

@@ -2716,3 +2716,30 @@ function wrong(): int {
 		t.Fatalf("expected two argument errors and one inferred return error, got %d/%d", argumentErrors, returnErrors)
 	}
 }
+
+func TestNormalizeWorkspaceTypeCandidate(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: ""},
+		{in: "   ", want: ""},
+		{in: `App\Service`, want: `\App\Service`},
+		{in: `\App\Service`, want: `\App\Service`},
+		{in: `  \App\Service  `, want: `\App\Service`},
+	}
+	for _, tc := range tests {
+		if got := normalizeWorkspaceTypeCandidate(tc.in); got != tc.want {
+			t.Fatalf("normalizeWorkspaceTypeCandidate(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if got := normalizeWorkspaceTypeCandidate(`\Symfony\Component\HttpFoundation\Request`); got == "" {
+			t.Fatal("unexpected empty candidate")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs/op for already-leading-slash candidate, got %v", allocs)
+	}
+}
+

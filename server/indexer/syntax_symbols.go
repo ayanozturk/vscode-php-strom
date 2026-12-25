@@ -522,26 +522,33 @@ func syntaxModifiers(n *syntax.RedNode) syntaxMods {
 	if n == nil {
 		return m
 	}
-	for _, c := range n.Children() {
-		if c.Kind() != syntax.KindModifierList {
-			continue
+	n.ForEachChildDesc(func(green *syntax.GreenNode, offset int) bool {
+		if green.Kind() != syntax.KindModifierList {
+			return true
 		}
-		for _, tokNode := range c.Children() {
-			lit := strings.ToLower(tokenText(tokNode))
-			switch lit {
-			case "public", "protected", "private":
-				m.visibility = lit
-			case "static":
+		for _, tokGreen := range green.Children() {
+			if tokGreen == nil || !tokGreen.IsToken() {
+				continue
+			}
+			switch tokGreen.TokenType() {
+			case token.T_PUBLIC:
+				m.visibility = "public"
+			case token.T_PROTECTED:
+				m.visibility = "protected"
+			case token.T_PRIVATE:
+				m.visibility = "private"
+			case token.T_STATIC:
 				m.static = true
-			case "abstract":
+			case token.T_ABSTRACT:
 				m.abstract = true
-			case "final":
+			case token.T_FINAL:
 				m.final = true
-			case "readonly":
+			case token.T_READONLY:
 				m.readonly = true
 			}
 		}
-	}
+		return true
+	})
 	return m
 }
 

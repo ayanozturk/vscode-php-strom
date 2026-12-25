@@ -162,7 +162,7 @@ func analysisContextFromSnapshot(snapshot *analyse.SemanticSnapshot, project *an
 		return ctx
 	}
 	if project != nil {
-		ctx.Resolver = projectFallbackResolver{project: project, fallback: workspaceSymbolResolver{idx: idx}}
+		ctx.Resolver = analyse.NewFallbackSymbolResolver(project, workspaceSymbolResolver{idx: idx})
 	} else {
 		ctx.Resolver = workspaceSymbolResolver{idx: idx}
 	}
