@@ -258,7 +258,7 @@ func (wi *WorkspaceIndexer) indexWorkspace(visitor func(ParsedFile)) {
 	close(jobs)
 
 	var wg sync.WaitGroup
-	parsedProjectNodes := make(map[string][]ast.Node, len(paths))
+	contributions := make([]*analyse.ProjectFileContribution, 0, len(paths))
 	parsedProjectHashes := make(map[string]uint64, len(paths))
 	var parsedProjectMu sync.Mutex
 	wi.processedCount.Store(0)
@@ -279,10 +279,12 @@ func (wi *WorkspaceIndexer) indexWorkspace(visitor func(ParsedFile)) {
 			log.Printf("[indexer] worker %d started", workerID)
 			for filePath := range jobs {
 				lines, bytesScanned, indexed := wi.indexFile(filePath, skipFunctionBodies, visitor, func(parsed ParsedFile) {
-					parsedProjectMu.Lock()
 					key := projectIndexKey(parsed.URI)
-					parsedProjectNodes[key] = parsed.Nodes
-					parsedProjectHashes[key] = sourceHash(parsed.Text)
+					contrib := analyse.ExtractProjectFileContribution(key, parsed.Nodes)
+					hash := sourceHash(parsed.Text)
+					parsedProjectMu.Lock()
+					contributions = append(contributions, contrib)
+					parsedProjectHashes[key] = hash
 					parsedProjectMu.Unlock()
 				})
 				if indexed {
@@ -303,7 +305,7 @@ func (wi *WorkspaceIndexer) indexWorkspace(visitor func(ParsedFile)) {
 	}
 	wg.Wait()
 
-	wi.replaceWorkspaceProjectNodes(parsedProjectNodes, parsedProjectHashes)
+	wi.replaceWorkspaceProjectContributions(contributions, parsedProjectHashes)
 
 	count := int(wi.indexedCount.Load())
 	summary := IndexingSummary{
@@ -383,13 +385,15 @@ func (wi *WorkspaceIndexer) IndexDocument(uri, text string) {
 
 	// One declaration-tier syntax parse feeds symbols, usage binding, and
 	// classic AST project nodes via CST→AST lower (no second classic parse).
-	res := syntax.ParseForIndex([]byte(text))
-	syntaxSyms := wi.putDeclarationTierResult(uri, res)
-	nodes := syntax.LowerAST(res)
+	res := syntax.ParseCompactForIndexWithContext(context.Background(), []byte(text))
+	defer res.Release()
+	syntaxSyms, uses := wi.putDeclarationTierResultWithUses(uri, res)
+	nodes := syntax.LowerForIndex(res)
 	// Merge AST-derived symbols (promoted props, backed enum $value, etc.)
 	// that the syntax declaration walk does not emit yet.
-	wi.index.PutFile(uri, mergeSymbolsPreferSyntax(syntaxSyms, extractSymbolsFromNodes(uri, nodes)))
-	stampSyntaxNodeIDs(wi.index.GetByURI(uri), wi.usageUses(uri))
+	merged := mergeSymbolsPreferSyntax(syntaxSyms, extractSymbolsFromNodes(uri, nodes))
+	stampSyntaxNodeIDs(merged, uses)
+	wi.index.PutFile(uri, merged)
 	wi.putProjectNodes(uri, nodes, hash)
 	wi.trackWorkspaceURI(uri)
 }
@@ -656,6 +660,26 @@ func (wi *WorkspaceIndexer) removeProjectNodes(uri string) {
 	wi.mu.Unlock()
 }
 
+func (wi *WorkspaceIndexer) replaceWorkspaceProjectContributions(contributions []*analyse.ProjectFileContribution, hashes map[string]uint64) {
+	wi.mu.Lock()
+	next := make(map[string][]ast.Node, len(wi.stubURIs))
+	nextHashes := make(map[string]uint64, len(hashes)+len(wi.stubURIs))
+	for _, uri := range wi.stubURIs {
+		key := projectIndexKey(uri)
+		if stubNodes, ok := wi.projectNodes[key]; ok {
+			next[key] = stubNodes
+			nextHashes[key] = wi.projectHashes[key]
+		}
+	}
+	maps.Copy(nextHashes, hashes)
+	wi.projectNodes = next
+	wi.projectHashes = nextHashes
+	wi.project = analyse.BuildProjectIndexFromContributions(wi.cfg.PHPVersion, next, contributions)
+	wi.trace.fullBuilds.Add(1)
+	wi.recordSemanticChangesLocked(analyse.ProjectIndexChanges{Complete: false})
+	wi.mu.Unlock()
+}
+
 func (wi *WorkspaceIndexer) replaceWorkspaceProjectNodes(nodes map[string][]ast.Node, hashes map[string]uint64) {
 	wi.mu.Lock()
 	next := make(map[string][]ast.Node, len(nodes)+len(wi.stubURIs))
@@ -919,13 +943,17 @@ func (wi *WorkspaceIndexer) indexFile(path string, skipFunctionBodies bool, visi
 	}
 
 	if syntaxRes != nil {
-		syntaxSyms := wi.putDeclarationTierResult(parsed.URI, syntaxRes)
-		wi.index.PutFile(parsed.URI, mergeSymbolsPreferSyntax(syntaxSyms, parsed.Symbols))
+		defer syntaxRes.Release()
+		syntaxSyms, uses := wi.putDeclarationTierResultWithUses(parsed.URI, syntaxRes)
+		merged := mergeSymbolsPreferSyntax(syntaxSyms, parsed.Symbols)
+		stampSyntaxNodeIDs(merged, uses)
+		wi.index.PutFile(parsed.URI, merged)
 	} else {
 		syntaxSyms := wi.putDeclarationTier(parsed.URI, parsed.Text)
-		wi.index.PutFile(parsed.URI, mergeSymbolsPreferSyntax(syntaxSyms, parsed.Symbols))
+		merged := mergeSymbolsPreferSyntax(syntaxSyms, parsed.Symbols)
+		stampSyntaxNodeIDs(merged, wi.usageUses(parsed.URI))
+		wi.index.PutFile(parsed.URI, merged)
 	}
-	stampSyntaxNodeIDs(wi.index.GetByURI(parsed.URI), wi.usageUses(parsed.URI))
 	if projectCollector != nil {
 		projectCollector(parsed)
 	}
@@ -999,8 +1027,8 @@ func parseSyntaxIndexable(uri, text string) (ParsedFile, *syntax.ParseResult) {
 }
 
 func parseSyntaxIndexableWithContext(ctx context.Context, uri, text string) (ParsedFile, *syntax.ParseResult) {
-	res := syntax.ParseWithContext(ctx, []byte(text), syntax.ParseOptions{SkipFunctionBodies: true})
-	nodes := syntax.LowerAST(res)
+	res := syntax.ParseCompactForIndexWithContext(ctx, []byte(text))
+	nodes := syntax.LowerForIndex(res)
 	return ParsedFile{
 		URI:   uri,
 		Text:  text,
@@ -1201,16 +1229,23 @@ func (wi *WorkspaceIndexer) putDeclarationTier(uri, text string) []*Symbol {
 // putDeclarationTierResult applies symbol extraction and usage binding for an
 // already-parsed declaration-tier syntax result (share with LowerAST).
 func (wi *WorkspaceIndexer) putDeclarationTierResult(uri string, res *syntax.ParseResult) []*Symbol {
+	syms, _ := wi.putDeclarationTierResultWithUses(uri, res)
+	return syms
+}
+
+func (wi *WorkspaceIndexer) putDeclarationTierResultWithUses(uri string, res *syntax.ParseResult) ([]*Symbol, []analyse.NameUse) {
 	if res == nil {
-		return nil
+		return nil, nil
 	}
 	syms := extractSymbolsFromSyntax(uri, res)
+	var uses []analyse.NameUse
 	if wi != nil && wi.usage != nil {
 		graph := analyse.BindSyntaxResult(uri, res)
-		wi.usage.PutFile(uri, graph.Uses)
-		stampSyntaxNodeIDs(syms, graph.Uses)
+		uses = graph.Uses
+		wi.usage.PutFile(uri, uses)
+		stampSyntaxNodeIDs(syms, uses)
 	}
-	return syms
+	return syms, uses
 }
 
 // usageUses returns a copy of declaration/reference-tier uses currently stored for uri.
@@ -2130,6 +2165,24 @@ func matchPathSegments(pattern, candidate string) bool {
 	return matchSegmentSequence(patternSegments, candidateSegments)
 }
 
+func collapseDoubleStarSegments(segments []string) []string {
+	if len(segments) < 2 {
+		return segments
+	}
+	out := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		if seg == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
+		}
+		out = append(out, seg)
+	}
+	return out
+}
+
+func hasGlobMeta(segment string) bool {
+	return strings.IndexAny(segment, "*?[\\") >= 0
+}
+
 func matchSegmentSequence(patternSegments, candidateSegments []string) bool {
 	if len(patternSegments) == 0 {
 		return len(candidateSegments) == 0
@@ -2137,11 +2190,15 @@ func matchSegmentSequence(patternSegments, candidateSegments []string) bool {
 
 	segment := patternSegments[0]
 	if segment == "**" {
-		if len(patternSegments) == 1 {
+		rest := patternSegments[1:]
+		for len(rest) > 0 && rest[0] == "**" {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 {
 			return true
 		}
 		for idx := 0; idx <= len(candidateSegments); idx++ {
-			if matchSegmentSequence(patternSegments[1:], candidateSegments[idx:]) {
+			if matchSegmentSequence(rest, candidateSegments[idx:]) {
 				return true
 			}
 		}
@@ -2151,9 +2208,15 @@ func matchSegmentSequence(patternSegments, candidateSegments []string) bool {
 	if len(candidateSegments) == 0 {
 		return false
 	}
-	matched, err := pathpkg.Match(segment, candidateSegments[0])
-	if err != nil || !matched {
-		return false
+	if !hasGlobMeta(segment) {
+		if segment != candidateSegments[0] {
+			return false
+		}
+	} else {
+		matched, err := pathpkg.Match(segment, candidateSegments[0])
+		if err != nil || !matched {
+			return false
+		}
 	}
 	return matchSegmentSequence(patternSegments[1:], candidateSegments[1:])
 }
@@ -2234,14 +2297,13 @@ func (m workspaceGitignore) ignoresWithSegments(segments []string, isDir bool) b
 		return false
 	}
 
-	ignored := false
-	for _, rule := range m.rules {
-		if !rule.matchesWithSegments(relSegments, isDir) {
-			continue
+	for i := len(m.rules) - 1; i >= 0; i-- {
+		rule := m.rules[i]
+		if rule.matchesWithSegments(relSegments, isDir) {
+			return !rule.negated
 		}
-		ignored = !rule.negated
 	}
-	return ignored
+	return false
 }
 
 func (m workspaceGitignore) containsWithSegments(segments []string) bool {
@@ -2309,7 +2371,7 @@ func parseGitignoreRules(content string) []gitignoreRule {
 			}
 			for _, v := range rawVariants {
 				for _, expanded := range expandBracePattern(filepath.ToSlash(v)) {
-					segs := splitPathSegments(expanded)
+					segs := collapseDoubleStarSegments(splitPathSegments(expanded))
 					rule.expandedPatterns = append(rule.expandedPatterns, segs)
 				}
 			}

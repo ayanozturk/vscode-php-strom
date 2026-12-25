@@ -662,22 +662,24 @@ func (h *Handler) indexAndPublishWorkspaceDiagnostics() {
 	h.workspaceDiagnosticsMu.Lock()
 	defer h.workspaceDiagnosticsMu.Unlock()
 	h.srv.Notify("phpstrom/workspaceDiagnosticsStarted", nil)
-	totalFiles := len(h.idx.WorkspaceFileURIs())
-	scan := newWorkspaceDiagnosticsScanState(totalFiles, func(done, total int) {
-		h.srv.Notify("phpstrom/workspaceDiagnosticsProgress", map[string]int{"done": done, "total": total})
-	})
 
 	h.runtimeMu.RLock()
 	diagnosticsEnabled := h.cfg.Diagnostics.Enable
 	h.runtimeMu.RUnlock()
 	if !diagnosticsEnabled {
 		h.indexWorkspace()
+		scan := newWorkspaceDiagnosticsScanState(len(h.idx.WorkspaceFileURIs()), func(done, total int) {
+			h.srv.Notify("phpstrom/workspaceDiagnosticsProgress", map[string]int{"done": done, "total": total})
+		})
 		h.clearPublishedDiagnostics()
 		h.notifyWorkspaceDiagnosticsFinished(scan, true)
 		return
 	}
 
 	h.indexWorkspace()
+	scan := newWorkspaceDiagnosticsScanState(len(h.idx.WorkspaceFileURIs()), func(done, total int) {
+		h.srv.Notify("phpstrom/workspaceDiagnosticsProgress", map[string]int{"done": done, "total": total})
+	})
 	applied := h.runWorkspaceDiagnosticsLocked(scan)
 	h.notifyWorkspaceDiagnosticsFinished(scan, applied)
 }
@@ -686,14 +688,13 @@ func (h *Handler) runWorkspaceDiagnosticsScan(indexWorkspace bool) {
 	h.workspaceDiagnosticsMu.Lock()
 	defer h.workspaceDiagnosticsMu.Unlock()
 	h.srv.Notify("phpstrom/workspaceDiagnosticsStarted", nil)
-	totalFiles := len(h.idx.WorkspaceFileURIs())
-	scan := newWorkspaceDiagnosticsScanState(totalFiles, func(done, total int) {
-		h.srv.Notify("phpstrom/workspaceDiagnosticsProgress", map[string]int{"done": done, "total": total})
-	})
 
 	if indexWorkspace {
 		h.indexWorkspace()
 	}
+	scan := newWorkspaceDiagnosticsScanState(len(h.idx.WorkspaceFileURIs()), func(done, total int) {
+		h.srv.Notify("phpstrom/workspaceDiagnosticsProgress", map[string]int{"done": done, "total": total})
+	})
 	applied := h.runWorkspaceDiagnosticsLocked(scan)
 	h.notifyWorkspaceDiagnosticsFinished(scan, applied)
 }
@@ -790,15 +791,23 @@ func (h *Handler) runWorkspaceDiagnosticsLocked(scan *workspaceDiagnosticsScanSt
 	}
 
 	workspaceURIs := h.idx.WorkspaceFileURIs()
+	reportableURIs := make([]string, 0, len(workspaceURIs))
 	seen := make(map[string]struct{}, len(workspaceURIs))
-	results := make(map[string]workspaceDiagnosticResult, len(workspaceURIs))
+	for _, uri := range workspaceURIs {
+		if diagnosticsProvider.IgnoresAll(uri) {
+			continue
+		}
+		seen[uri] = struct{}{}
+		reportableURIs = append(reportableURIs, uri)
+	}
+	scan.totalFiles = len(reportableURIs)
+	results := make(map[string]workspaceDiagnosticResult, len(reportableURIs))
 	var resultsMu sync.Mutex
-	jobs := make(chan string, len(workspaceURIs))
-	workerCount := indexer.DiagnosticWorkerCountFor(len(workspaceURIs))
+	jobs := make(chan string, len(reportableURIs))
+	workerCount := indexer.DiagnosticWorkerCountFor(len(reportableURIs))
 	var wg sync.WaitGroup
 
-	for _, uri := range workspaceURIs {
-		seen[uri] = struct{}{}
+	for _, uri := range reportableURIs {
 		jobs <- uri
 	}
 	close(jobs)
@@ -810,16 +819,6 @@ func (h *Handler) runWorkspaceDiagnosticsLocked(scan *workspaceDiagnosticsScanSt
 			for uri := range jobs {
 				if scan.capped() {
 					return
-				}
-				if diagnosticsProvider.IgnoresAll(uri) {
-					resultsMu.Lock()
-					results[uri] = workspaceDiagnosticResult{diagnostics: []lsp.Diagnostic{}}
-					resultsMu.Unlock()
-					done := int(scan.processedFiles.Add(1))
-					if scan.onProgress != nil && done%50 == 0 {
-						scan.onProgress(done, scan.totalFiles)
-					}
-					continue
 				}
 
 				if doc, ok := h.documents.Snapshot(uri); ok {
@@ -851,9 +850,11 @@ func (h *Handler) runWorkspaceDiagnosticsLocked(scan *workspaceDiagnosticsScanSt
 
 				text, err := h.readDocumentTextFromDisk(uri)
 				if err != nil {
-					resultsMu.Lock()
-					results[uri] = workspaceDiagnosticResult{diagnostics: []lsp.Diagnostic{}}
-					resultsMu.Unlock()
+					if h.hasPublishedDiagnostics(uri) {
+						resultsMu.Lock()
+						results[uri] = workspaceDiagnosticResult{diagnostics: []lsp.Diagnostic{}}
+						resultsMu.Unlock()
+					}
 					done := int(scan.processedFiles.Add(1))
 					if scan.onProgress != nil && done%50 == 0 {
 						scan.onProgress(done, scan.totalFiles)
@@ -861,7 +862,7 @@ func (h *Handler) runWorkspaceDiagnosticsLocked(scan *workspaceDiagnosticsScanSt
 					continue
 				}
 				diags, completed := runDiagnosticsWithTimeout(uri, func() []lsp.Diagnostic {
-					return diagnosticsProvider.AnalyseTransient(uri, text)
+					return diagnosticsProvider.AnalyseTransientFiltered(uri, text)
 				})
 				if !completed {
 					done := int(scan.processedFiles.Add(1))
@@ -876,9 +877,11 @@ func (h *Handler) runWorkspaceDiagnosticsLocked(scan *workspaceDiagnosticsScanSt
 				if !scan.allow(len(diags)) {
 					return
 				}
-				resultsMu.Lock()
-				results[uri] = workspaceDiagnosticResult{diagnostics: diags}
-				resultsMu.Unlock()
+				if len(diags) > 0 || h.hasPublishedDiagnostics(uri) {
+					resultsMu.Lock()
+					results[uri] = workspaceDiagnosticResult{diagnostics: diags}
+					resultsMu.Unlock()
+				}
 				done := int(scan.processedFiles.Add(1))
 				if scan.onProgress != nil && done%50 == 0 {
 					scan.onProgress(done, scan.totalFiles)

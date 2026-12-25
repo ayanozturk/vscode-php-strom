@@ -2707,7 +2707,7 @@ function wrong(): int {
 			}
 		case "A.RETURN.TYPE":
 			returnErrors++
-			if diagnostic.Range.Start.Line != 16 {
+			if diagnostic.Range.Start.Line != 19 {
 				t.Fatalf("unexpected captured callback return error: %+v", diagnostic)
 			}
 		}

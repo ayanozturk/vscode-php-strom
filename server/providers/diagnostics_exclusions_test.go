@@ -127,3 +127,19 @@ func TestGitignoreRulesPrecompiledMatching(t *testing.T) {
 		}
 	}
 }
+
+func TestGitignoreConsecutiveDoubleStarNoBacktracking(t *testing.T) {
+	m := workspaceGitignore{
+		root:       "/proj",
+		rootSlash:  "/proj",
+		rootPrefix: "/proj/",
+		rules:      parseGitignoreRules("data/Locales/**/**/**/**/**/*.mo\n"),
+	}
+	if !m.ignores("/proj/data/Locales/a/b/c/d/e/f/g/h/messages.mo") {
+		t.Fatal("expected matching .mo file to be ignored")
+	}
+	if m.ignores("/proj/vendor/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/File.php") {
+		t.Fatal("expected non-matching deep PHP path not to be ignored")
+	}
+}
+

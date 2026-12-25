@@ -47,8 +47,8 @@ func main() {
 	if *prodExcludes {
 		// Mirrors phpstrom.DefaultConfig's Files.Exclude: vendor source is
 		// indexed (needed for cross-referencing/annotating vendor types),
-		// only vendor test suites are skipped.
-		exclude = []string{"**/.git/**", "**/node_modules/**", "**/vendor/**/{Tests,tests}/**"}
+		// while vendor test suites and nested vendor trees are skipped.
+		exclude = []string{"**/.git/**", "**/node_modules/**", "**/vendor/**/{Tests,tests}/**", "**/vendor/**/vendor/**"}
 	}
 	cfg := indexer.Config{
 		MaxSize:      10 * 1024 * 1024, // 10MB
@@ -115,5 +115,6 @@ func main() {
 		if err := pprof.WriteHeapProfile(f); err != nil {
 			log.Fatalf("write mem profile: %v", err)
 		}
+		runtime.KeepAlive(wi)
 	}
 }

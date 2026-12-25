@@ -697,8 +697,21 @@ func (p *DiagnosticsProvider) AnalyseTransient(uri, text string) []lsp.Diagnosti
 	if p.cfg.DiagnosticsExclusions.IgnoresAll(filename) {
 		return []lsp.Diagnostic{}
 	}
+	return p.analyseTransientNonIgnored(filename, text)
+}
+
+// AnalyseTransientFiltered analyses a file that the caller has already verified
+// is not completely ignored by DiagnosticsExclusions.IgnoresAll.
+func (p *DiagnosticsProvider) AnalyseTransientFiltered(uri, text string) []lsp.Diagnostic {
+	return p.analyseTransientNonIgnored(uriToFilename(uri), text)
+}
+
+func (p *DiagnosticsProvider) analyseTransientNonIgnored(filename, text string) []lsp.Diagnostic {
 	snapshot := parseSemanticSnapshot(text)
-	return p.cfg.DiagnosticsExclusions.Filter(filename, p.analyseParsed("", filename, text, snapshot.nodes, snapshot.parsed, snapshot.errors))
+	if snapshot.parsed != nil {
+		defer snapshot.parsed.Release()
+	}
+	return p.cfg.DiagnosticsExclusions.filterExplicit(filename, p.analyseParsed("", filename, text, snapshot.nodes, snapshot.parsed, snapshot.errors))
 }
 
 func (p *DiagnosticsProvider) AnalyseParsed(uri, text string, nodes []ast.Node, parseErrors []goparser.ParseError) []lsp.Diagnostic {

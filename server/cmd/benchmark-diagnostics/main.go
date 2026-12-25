@@ -73,7 +73,7 @@ func main() {
 		"**/.git/**",
 	}
 	if *prodExcludes {
-		exclude = []string{"**/.git/**", "**/node_modules/**", "**/vendor/**/{Tests,tests}/**"}
+		exclude = []string{"**/.git/**", "**/node_modules/**", "**/vendor/**/{Tests,tests}/**", "**/vendor/**/vendor/**"}
 	}
 	cfg := indexer.Config{
 		MaxSize:      10 * 1024 * 1024,
@@ -139,7 +139,12 @@ func main() {
 					atomic.AddInt64(&processed, 1)
 					continue
 				}
-				diags := diagProvider.AnalyseTransient(uri, string(text))
+				var diags []lsp.Diagnostic
+				if *prodExcludes {
+					diags = diagProvider.AnalyseTransientFiltered(uri, string(text))
+				} else {
+					diags = diagProvider.AnalyseTransient(uri, string(text))
+				}
 				atomic.AddInt64(&totalDiags, int64(len(diags)))
 				atomic.AddInt64(&processed, 1)
 				if *dumpDiagnostics != "" {

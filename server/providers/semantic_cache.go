@@ -171,8 +171,8 @@ func analysisContextFromSnapshot(snapshot *analyse.SemanticSnapshot, project *an
 
 func parseSemanticSnapshot(text string) semanticSnapshot {
 	src := []byte(text)
-	// One ParseAndLower owns editor AST + CST for facts and rules (hybrid A/B).
-	nodes, res := syntax.ParseAndLower(src)
+	// One compact analysis parse + CST→AST lower owns editor AST + CST for facts and rules.
+	nodes, res := syntax.ParseCompactForAnalysis(src)
 	var diags []syntax.Diagnostic
 	if res != nil {
 		diags = res.Diagnostics

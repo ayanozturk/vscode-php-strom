@@ -205,7 +205,8 @@
             "default": [
               "**/.git/**",
               "**/node_modules/**",
-              "**/vendor/**/{Tests,tests}/**"
+              "**/vendor/**/{Tests,tests}/**",
+              "**/vendor/**/vendor/**"
             ],
             "markdownDescription": "Glob patterns excluded from indexing. Workspace `files.exclude` patterns are also applied."
           },

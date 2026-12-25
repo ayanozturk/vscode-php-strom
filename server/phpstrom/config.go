@@ -69,7 +69,7 @@ func DefaultConfig() *Config {
 	c.Environment.PHPVersion = "auto"
 	c.Environment.EffectivePHPVersion = fallbackPHPVersion
 	c.Files.Associations = []string{"**/*.php", "**/*.phtml", "**/*.phar"}
-	c.Files.Exclude = []string{"**/.git/**", "**/node_modules/**", "**/vendor/**/{Tests,tests}/**"}
+	c.Files.Exclude = []string{"**/.git/**", "**/node_modules/**", "**/vendor/**/{Tests,tests}/**", "**/vendor/**/vendor/**"}
 	c.Files.MaxSize = 1_000_000
 	c.Stubs = []string{"Core", "SPL", "Reflection"}
 	c.Diagnostics.Enable = true

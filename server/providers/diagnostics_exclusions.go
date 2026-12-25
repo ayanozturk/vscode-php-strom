@@ -18,13 +18,16 @@ type DiagnosticsPathExclusions struct {
 
 type diagnosticPathRule struct {
 	pattern   string
+	variants  [][]string
 	ignoreAll bool
 	codes     map[string]struct{}
 }
 
 type workspaceGitignore struct {
-	root  string
-	rules []gitignoreRule
+	root        string
+	rootSlash   string
+	rootPrefix  string
+	rules       []gitignoreRule
 }
 
 type gitignoreRule struct {
@@ -41,7 +44,11 @@ type gitignoreRule struct {
 func BuildDiagnosticsPathExclusions(config map[string][]string, folders []indexer.WorkspaceFolder) DiagnosticsPathExclusions {
 	exclusions := DiagnosticsPathExclusions{}
 	for pattern, codes := range config {
-		rule := diagnosticPathRule{pattern: filepath.ToSlash(pattern)}
+		slashPattern := filepath.ToSlash(pattern)
+		rule := diagnosticPathRule{
+			pattern:  slashPattern,
+			variants: compileGlobVariants([]string{slashPattern}),
+		}
 		if len(codes) == 0 {
 			rule.ignoreAll = true
 		} else {
@@ -86,6 +93,13 @@ func (e DiagnosticsPathExclusions) Filter(filename string, diagnostics []lsp.Dia
 		return []lsp.Diagnostic{}
 	}
 
+	return e.filterExplicit(filename, diagnostics)
+}
+
+func (e DiagnosticsPathExclusions) filterExplicit(filename string, diagnostics []lsp.Diagnostic) []lsp.Diagnostic {
+	if len(e.explicit) == 0 {
+		return diagnostics
+	}
 	ignoreAll, suppressed := e.matchExplicit(filename)
 	if ignoreAll {
 		return []lsp.Diagnostic{}
@@ -106,9 +120,24 @@ func (e DiagnosticsPathExclusions) Filter(filename string, diagnostics []lsp.Dia
 }
 
 func (e DiagnosticsPathExclusions) matchExplicit(filename string) (bool, map[string]struct{}) {
+	if len(e.explicit) == 0 {
+		return false, nil
+	}
+	trimmed := strings.Trim(filepath.ToSlash(filename), "/")
+	var candidateParts []string
+	if trimmed != "" {
+		candidateParts = strings.Split(trimmed, "/")
+	}
 	var suppressed map[string]struct{}
 	for _, rule := range e.explicit {
-		if !matchSimple(rule.pattern, filename) {
+		matched := false
+		for _, variant := range rule.variants {
+			if matchSegmentSlice(variant, candidateParts) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
 		if rule.ignoreAll {
@@ -152,23 +181,50 @@ func loadWorkspaceGitignore(folder indexer.WorkspaceFolder) (workspaceGitignore,
 		return workspaceGitignore{}, false
 	}
 
-	return workspaceGitignore{root: filepath.Clean(root), rules: rules}, true
+	cleanRoot := filepath.Clean(root)
+	rootSlash := filepath.ToSlash(cleanRoot)
+	rootPrefix := rootSlash
+	if !strings.HasSuffix(rootPrefix, "/") {
+		rootPrefix += "/"
+	}
+	return workspaceGitignore{
+		root:       cleanRoot,
+		rootSlash:  rootSlash,
+		rootPrefix: rootPrefix,
+		rules:      rules,
+	}, true
 }
 
 func (m workspaceGitignore) ignores(filename string) bool {
-	rel, ok := relativeWorkspacePath(m.root, filename)
+	rel, ok := m.relativePath(filename)
 	if !ok {
 		return false
 	}
 
-	ignored := false
+	parts := strings.Split(rel, "/")
 	for i := len(m.rules) - 1; i >= 0; i-- {
-		if m.rules[i].matches(rel) {
-			ignored = !m.rules[i].negated
-			break
+		if m.rules[i].matchesPartsEntry(parts) {
+			return !m.rules[i].negated
 		}
 	}
-	return ignored
+	return false
+}
+
+func (m workspaceGitignore) relativePath(filename string) (string, bool) {
+	if m.rootPrefix != "" && !strings.Contains(filename, "..") && !strings.Contains(filename, "//") {
+		slash := filepath.ToSlash(filename)
+		if strings.HasPrefix(slash, m.rootPrefix) {
+			rel := strings.TrimSuffix(slash[len(m.rootPrefix):], "/")
+			if rel != "" && rel != "." {
+				return rel, true
+			}
+			return "", false
+		}
+		if slash == m.rootSlash {
+			return "", false
+		}
+	}
+	return relativeWorkspacePath(m.root, filename)
 }
 
 func parseGitignoreRules(content string) []gitignoreRule {
@@ -213,8 +269,13 @@ func (r gitignoreRule) matches(rel string) bool {
 	if rel == "" || rel == "." {
 		return false
 	}
+	return r.matchesPartsEntry(strings.Split(rel, "/"))
+}
 
-	parts := strings.Split(rel, "/")
+func (r gitignoreRule) matchesPartsEntry(parts []string) bool {
+	if len(parts) == 0 {
+		return false
+	}
 	if r.dirOnly {
 		for i := 0; i < len(parts)-1; i++ {
 			if r.matchesParts(parts[:i+1]) {
@@ -229,7 +290,7 @@ func (r gitignoreRule) matches(rel string) bool {
 	}
 
 	if !r.hasSlash {
-		base := []string{parts[len(parts)-1]}
+		base := parts[len(parts)-1:]
 		for _, variant := range r.baseVariants {
 			if matchSegmentSlice(variant, base) {
 				return true
@@ -249,6 +310,20 @@ func (r gitignoreRule) matchesParts(parts []string) bool {
 	return false
 }
 
+func collapseDoubleStar(segments []string) []string {
+	if len(segments) < 2 {
+		return segments
+	}
+	out := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		if seg == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
+		}
+		out = append(out, seg)
+	}
+	return out
+}
+
 func compileGlobVariants(patterns []string) [][]string {
 	var compiled [][]string
 	for _, pattern := range patterns {
@@ -257,7 +332,7 @@ func compileGlobVariants(patterns []string) [][]string {
 			if variant == "" {
 				continue
 			}
-			compiled = append(compiled, strings.Split(variant, "/"))
+			compiled = append(compiled, collapseDoubleStar(strings.Split(variant, "/")))
 		}
 	}
 	return compiled
@@ -342,20 +417,33 @@ func matchSegmentSlice(patternParts, candidateParts []string) bool {
 		return len(candidateParts) == 0
 	}
 	if patternParts[0] == "**" {
-		if matchSegmentSlice(patternParts[1:], candidateParts) {
+		rest := patternParts[1:]
+		for len(rest) > 0 && rest[0] == "**" {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 {
 			return true
 		}
-		if len(candidateParts) > 0 {
-			return matchSegmentSlice(patternParts, candidateParts[1:])
+		for idx := 0; idx <= len(candidateParts); idx++ {
+			if matchSegmentSlice(rest, candidateParts[idx:]) {
+				return true
+			}
 		}
 		return false
 	}
 	if len(candidateParts) == 0 {
 		return false
 	}
-	matched, err := pathpkg.Match(patternParts[0], candidateParts[0])
-	if err != nil || !matched {
-		return false
+	pat := patternParts[0]
+	if strings.IndexAny(pat, "*?[\\") < 0 {
+		if pat != candidateParts[0] {
+			return false
+		}
+	} else {
+		matched, err := pathpkg.Match(pat, candidateParts[0])
+		if err != nil || !matched {
+			return false
+		}
 	}
 	return matchSegmentSlice(patternParts[1:], candidateParts[1:])
 }
