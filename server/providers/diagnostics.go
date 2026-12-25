@@ -273,7 +273,7 @@ func (r workspaceSymbolResolver) ResolveClass(name string) (analyse.ResolvedClas
 }
 
 func (r workspaceSymbolResolver) ResolveMethod(className, methodName string) (analyse.ResolvedMethod, bool) {
-	return r.resolveMethodWithTemplates(className, methodName, nil, make(map[string]struct{}))
+	return r.resolveMethodWithTemplates(className, methodName, nil, nil)
 }
 
 func (r workspaceSymbolResolver) ResolveMethodWithGenerics(className, methodName string, typeArguments []string) (analyse.ResolvedMethod, bool) {
@@ -288,7 +288,7 @@ func (r workspaceSymbolResolver) ResolveMethodWithGenerics(className, methodName
 		}
 		bindings[template] = typeArguments[i]
 	}
-	return r.resolveMethodWithTemplates(className, methodName, bindings, make(map[string]struct{}))
+	return r.resolveMethodWithTemplates(className, methodName, bindings, nil)
 }
 
 func (r workspaceSymbolResolver) ResolveOwnMethod(className, methodName string) (analyse.ResolvedMethod, bool) {
@@ -321,37 +321,51 @@ func (r workspaceSymbolResolver) resolveMethodWithTemplates(className, methodNam
 	if !ok {
 		return analyse.ResolvedMethod{}, false
 	}
-	key := strings.ToLower(strings.TrimPrefix(classSym.FQN, `\`))
-	if _, exists := seen[key]; exists {
-		return analyse.ResolvedMethod{}, false
+	var key string
+	if seen != nil {
+		key = strings.ToLower(strings.TrimPrefix(classSym.FQN, `\`))
+		if _, exists := seen[key]; exists {
+			return analyse.ResolvedMethod{}, false
+		}
 	}
-	seen[key] = struct{}{}
-	defer delete(seen, key)
 	if method, found := r.resolveDirectMethod(classSym.FQN, methodName); found {
-		method.ReturnType = applyTemplateBindings(method.ReturnType, bindings)
-		for i := range method.Params {
-			method.Params[i].Type = applyTemplateBindings(method.Params[i].Type, bindings)
+		if len(bindings) > 0 {
+			method.ReturnType = applyTemplateBindings(method.ReturnType, bindings)
+			for i := range method.Params {
+				method.Params[i].Type = applyTemplateBindings(method.Params[i].Type, bindings)
+			}
 		}
 		return method, true
 	}
-	parents := append(append(append([]string(nil), classSym.Extends...), classSym.Implements...), classSym.Traits...)
-	for _, parentName := range parents {
-		parentSym, parentOK := r.resolveClassSymbol(parentName)
-		if !parentOK {
-			continue
-		}
-		parentBindings := map[string]string(nil)
-		if relation, relationOK := genericParentRelation(classSym, parentName); relationOK {
-			parentBindings = make(map[string]string, len(parentSym.Templates))
-			for i, template := range parentSym.Templates {
-				if i >= len(relation.TypeArguments) {
-					break
-				}
-				parentBindings[template] = applyTemplateBindings(relation.TypeArguments[i], bindings)
+	if len(classSym.Extends) == 0 && len(classSym.Implements) == 0 && len(classSym.Traits) == 0 {
+		return analyse.ResolvedMethod{}, false
+	}
+	if seen == nil {
+		seen = make(map[string]struct{}, 4)
+		key = strings.ToLower(strings.TrimPrefix(classSym.FQN, `\`))
+	}
+	seen[key] = struct{}{}
+	defer delete(seen, key)
+	parentGroups := [3][]string{classSym.Extends, classSym.Implements, classSym.Traits}
+	for _, group := range parentGroups {
+		for _, parentName := range group {
+			parentSym, parentOK := r.resolveClassSymbol(parentName)
+			if !parentOK {
+				continue
 			}
-		}
-		if method, found := r.resolveMethodWithTemplates(parentSym.FQN, methodName, parentBindings, seen); found {
-			return method, true
+			parentBindings := map[string]string(nil)
+			if relation, relationOK := genericParentRelation(classSym, parentName); relationOK {
+				parentBindings = make(map[string]string, len(parentSym.Templates))
+				for i, template := range parentSym.Templates {
+					if i >= len(relation.TypeArguments) {
+						break
+					}
+					parentBindings[template] = applyTemplateBindings(relation.TypeArguments[i], bindings)
+				}
+			}
+			if method, found := r.resolveMethodWithTemplates(parentSym.FQN, methodName, parentBindings, seen); found {
+				return method, true
+			}
 		}
 	}
 	return analyse.ResolvedMethod{}, false

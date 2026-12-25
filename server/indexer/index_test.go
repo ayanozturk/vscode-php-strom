@@ -163,3 +163,21 @@ func TestGetByFQNAcceptsBareAndLeadingSlashZeroAlloc(t *testing.T) {
 	}
 }
 
+func TestMemberByOwnerZeroAlloc(t *testing.T) {
+	idx := newIndex()
+	idx.PutFile("file:///A.php", []*Symbol{
+		{URI: "file:///A.php", FQN: `\App\Service\UserManager::findUser`, Name: "findUser", Kind: KindMethod},
+	})
+	if got := idx.MemberByOwner(`\APP\Service\UserManager`, "FINDUSER", KindMethod); got == nil || got.Name != "findUser" {
+		t.Fatalf("expected case-insensitive method match, got %+v", got)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if idx.MemberByOwner(`\App\Service\UserManager`, "findUser", KindMethod) == nil {
+			t.Fatal("missing method")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs for MemberByOwner, got %v", allocs)
+	}
+}
+

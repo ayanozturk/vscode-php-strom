@@ -3,6 +3,7 @@ package providers
 import (
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/ayanozturk/tusk/analyse"
 	"github.com/ayanozturk/tusk/ast"
@@ -170,7 +171,12 @@ func analysisContextFromSnapshot(snapshot *analyse.SemanticSnapshot, project *an
 }
 
 func parseSemanticSnapshot(text string) semanticSnapshot {
-	src := []byte(text)
+	// Zero-copy read-only byte view of the immutable string; ParseCompactForAnalysis,
+	// LineTable, and downstream analysis/style rules never mutate the source bytes.
+	var src []byte
+	if len(text) > 0 {
+		src = unsafe.Slice(unsafe.StringData(text), len(text))
+	}
 	// One compact analysis parse + CST→AST lower owns editor AST + CST for facts and rules.
 	nodes, res := syntax.ParseCompactForAnalysis(src)
 	var diags []syntax.Diagnostic

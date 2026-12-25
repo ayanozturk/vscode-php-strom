@@ -741,10 +741,9 @@ func prioritizeDefinitionMatches(symbols []*indexer.Symbol, lookup string, prefe
 	exactClassLike := make([]*indexer.Symbol, 0)
 	exact := make([]*indexer.Symbol, 0)
 	seen := make(map[string]struct{})
-	lowerLookup := strings.ToLower(lookup)
 
 	for _, sym := range symbols {
-		if strings.ToLower(sym.Name) != lowerLookup {
+		if !strings.EqualFold(sym.Name, lookup) {
 			continue
 		}
 		if _, ok := seen[sym.FQN]; ok {

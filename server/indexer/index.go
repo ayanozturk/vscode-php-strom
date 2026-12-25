@@ -272,10 +272,43 @@ func (idx *Index) GetByFQN(fqn string) *Symbol {
 	return sym
 }
 
+// asciiLowerToBuf writes the ASCII-lowercased form of s into buf if s is pure
+// ASCII and len(s) <= len(buf). Returns (buf[:len(s)], true) on success, or
+// (nil, false) when the caller must fall back to strings.ToLower(s).
+func asciiLowerToBuf(s string, buf *[256]byte) ([]byte, bool) {
+	if len(s) > len(buf) {
+		return nil, false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return nil, false
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return buf[:len(s)], true
+}
+
 // GetByName returns all symbols whose unqualified name matches (case-insensitive).
 // This is an O(1) lookup: one shard lock and one map probe, backed by the
 // name-sharded byNameLower secondary index.
 func (idx *Index) GetByName(name string) []*Symbol {
+	var buf [256]byte
+	if lower, ok := asciiLowerToBuf(name, &buf); ok {
+		ns := &idx.nameShards[fnv32Bytes(lower)%shards]
+		ns.mu.RLock()
+		found := ns.byNameLower[string(lower)]
+		if len(found) == 0 {
+			ns.mu.RUnlock()
+			return nil
+		}
+		out := append(make([]*Symbol, 0, len(found)), found...)
+		ns.mu.RUnlock()
+		return out
+	}
 	nameLower := strings.ToLower(name)
 	ns := idx.nameShardFor(nameLower)
 	ns.mu.RLock()
@@ -336,6 +369,22 @@ func (idx *Index) Search(query string) []*Symbol {
 // by the byOwnerLower secondary index, so this is an O(1) shard lookup
 // instead of a linear scan over every indexed symbol.
 func (idx *Index) MethodsByOwner(ownerFQN string) []*Symbol {
+	var buf [256]byte
+	if lower, ok := asciiLowerToBuf(ownerFQN, &buf); ok {
+		s := &idx.shards[fnv32Bytes(lower)%shards]
+		s.mu.RLock()
+		members := s.byOwnerLower[string(lower)]
+		if len(members) == 0 {
+			s.mu.RUnlock()
+			return nil
+		}
+		out := make([]*Symbol, 0, len(members))
+		for _, sym := range members {
+			out = append(out, sym)
+		}
+		s.mu.RUnlock()
+		return out
+	}
 	ownerLower := strings.ToLower(ownerFQN)
 	s := idx.shardFor(ownerLower)
 	s.mu.RLock()
@@ -354,6 +403,19 @@ func (idx *Index) MethodsByOwner(ownerFQN string) []*Symbol {
 // MemberByOwner returns the member of ownerFQN with the given kind whose short name
 // matches case-insensitively, scanning only that owner's members.
 func (idx *Index) MemberByOwner(ownerFQN, name string, kind SymbolKind) *Symbol {
+	var buf [256]byte
+	if lower, ok := asciiLowerToBuf(ownerFQN, &buf); ok {
+		s := &idx.shards[fnv32Bytes(lower)%shards]
+		s.mu.RLock()
+		for _, sym := range s.byOwnerLower[string(lower)] {
+			if sym.Kind == kind && strings.EqualFold(sym.Name, name) {
+				s.mu.RUnlock()
+				return sym
+			}
+		}
+		s.mu.RUnlock()
+		return nil
+	}
 	ownerLower := strings.ToLower(ownerFQN)
 	s := idx.shardFor(ownerLower)
 	s.mu.RLock()

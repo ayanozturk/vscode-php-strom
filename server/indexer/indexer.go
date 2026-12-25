@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/ayanozturk/tusk/analyse"
 	"github.com/ayanozturk/tusk/ast"
@@ -980,23 +981,27 @@ func (wi *WorkspaceIndexer) parseIndexableFile(path string, skipFunctionBodies b
 	}
 
 	uri := pathToURI(path)
-	text := string(data)
+	// data is freshly owned by ReadFileWithinLimit and never mutated, so we
+	// can share its backing array for both text and the syntax parser inputs.
+	var text string
+	if len(data) > 0 {
+		text = unsafe.String(unsafe.SliceData(data), len(data))
+	}
 	var parsed ParsedFile
 	var syntaxRes *syntax.ParseResult
 	if skipFunctionBodies {
-		parsed, syntaxRes = parseSyntaxIndexableWithContext(ctx, uri, text)
+		parsed, syntaxRes = parseSyntaxIndexableBytesWithContext(ctx, uri, data, text)
 	} else {
 		// Full-body visitor path: one syntax.Parse shared for symbols + nodes.
-		res := syntax.ParseWithContext(ctx, []byte(text), syntax.ParseOptions{})
+		res := syntax.ParseWithContext(ctx, data, syntax.ParseOptions{})
 		nodes := syntax.LowerAST(res)
 		recoverMissingMemberPHPDocs(nodes, text)
-		srcBytes := []byte(text)
 		structured := make([]goparser.ParseError, len(res.Diagnostics))
 		errs := make([]string, len(res.Diagnostics))
 		if len(res.Diagnostics) > 0 {
-			lines := token.NewLineTable(srcBytes)
+			lines := token.NewLineTable(data)
 			for i, d := range res.Diagnostics {
-				structured[i] = goparser.ParseErrorFromOffsetsWithLines(srcBytes, lines, d.Span.Start, d.Span.End, d.Message)
+				structured[i] = goparser.ParseErrorFromOffsetsWithLines(data, lines, d.Span.Start, d.Span.End, d.Message)
 				errs[i] = structured[i].Error()
 			}
 		}
@@ -1027,7 +1032,15 @@ func parseSyntaxIndexable(uri, text string) (ParsedFile, *syntax.ParseResult) {
 }
 
 func parseSyntaxIndexableWithContext(ctx context.Context, uri, text string) (ParsedFile, *syntax.ParseResult) {
-	res := syntax.ParseCompactForIndexWithContext(ctx, []byte(text))
+	var src []byte
+	if len(text) > 0 {
+		src = unsafe.Slice(unsafe.StringData(text), len(text))
+	}
+	return parseSyntaxIndexableBytesWithContext(ctx, uri, src, text)
+}
+
+func parseSyntaxIndexableBytesWithContext(ctx context.Context, uri string, src []byte, text string) (ParsedFile, *syntax.ParseResult) {
+	res := syntax.ParseCompactForIndexWithContext(ctx, src)
 	nodes := syntax.LowerForIndex(res)
 	return ParsedFile{
 		URI:   uri,
@@ -1260,10 +1273,12 @@ func stampSyntaxNodeIDs(syms []*Symbol, uses []analyse.NameUse) {
 	if len(syms) == 0 || len(uses) == 0 {
 		return
 	}
-	byName := map[string][]*Symbol{}
+	byName := make(map[string][]*Symbol, len(syms))
 	for _, s := range syms {
-		byName[strings.ToLower(s.Name)] = append(byName[strings.ToLower(s.Name)], s)
+		k := strings.ToLower(s.Name)
+		byName[k] = append(byName[k], s)
 	}
+	var buf [256]byte
 	for _, u := range uses {
 		if u.Kind != "class" && u.Kind != "function" {
 			continue
@@ -1272,7 +1287,12 @@ func stampSyntaxNodeIDs(syms []*Symbol, uses []analyse.NameUse) {
 		if i := strings.LastIndexByte(w, '\\'); i >= 0 {
 			w = w[i+1:]
 		}
-		cands := byName[strings.ToLower(w)]
+		var cands []*Symbol
+		if lower, ok := asciiLowerToBuf(w, &buf); ok {
+			cands = byName[string(lower)]
+		} else {
+			cands = byName[strings.ToLower(w)]
+		}
 		for _, s := range cands {
 			if s.SyntaxNodeID != 0 {
 				continue
