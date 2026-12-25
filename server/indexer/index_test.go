@@ -1,6 +1,9 @@
 package indexer
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func methodSymbol(uri, fqn, name string) *Symbol {
 	return &Symbol{URI: uri, FQN: fqn, Name: name, Kind: KindMethod}
@@ -128,3 +131,35 @@ func TestMemberByOwnerMatchesKindAndCaseOnlyWithinOwner(t *testing.T) {
 		t.Fatalf("member of another owner must not match, got %+v", got)
 	}
 }
+
+func TestGetByFQNAcceptsBareAndLeadingSlashZeroAlloc(t *testing.T) {
+	idx := newIndex()
+	longBare := strings.Repeat("LongNamespace\\", 20) + "TargetClass"
+	idx.PutFile("file:///A.php", []*Symbol{
+		{URI: "file:///A.php", FQN: `\App\Service\UserManager`, Name: "UserManager", Kind: KindClass},
+		{URI: "file:///A.php", FQN: `\` + longBare, Name: "TargetClass", Kind: KindClass},
+	})
+
+	if got := idx.GetByFQN(`\App\Service\UserManager`); got == nil || got.Name != "UserManager" {
+		t.Fatalf("expected match with leading slash, got %+v", got)
+	}
+	if got := idx.GetByFQN(`App\Service\UserManager`); got == nil || got.Name != "UserManager" {
+		t.Fatalf("expected match without leading slash, got %+v", got)
+	}
+	if got := idx.GetByFQN(longBare); got == nil || got.Name != "TargetClass" {
+		t.Fatalf("expected match for >256-byte bare FQN, got %+v", got)
+	}
+	if got := idx.GetByFQN(""); got != nil {
+		t.Fatalf("expected nil for empty FQN, got %+v", got)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if idx.GetByFQN(`App\Service\UserManager`) == nil {
+			t.Fatal("missing symbol")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs for bare FQN lookup, got %v", allocs)
+	}
+}
+

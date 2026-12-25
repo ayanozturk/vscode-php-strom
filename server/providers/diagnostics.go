@@ -241,7 +241,7 @@ func (r workspaceSymbolResolver) ConstantExists(name string) bool {
 		return false
 	}
 	idx := r.idx.GetIndex()
-	if candidate := normalizeWorkspaceTypeCandidate(name); candidate != "" {
+	if candidate := strings.TrimSpace(name); candidate != "" {
 		if sym := idx.GetByFQN(candidate); sym != nil && sym.Kind == indexer.KindConstant {
 			return true
 		}
@@ -510,7 +510,7 @@ func (r workspaceSymbolResolver) ResolveFunction(name string) (analyse.ResolvedF
 		return analyse.ResolvedFunction{}, false
 	}
 	idx := r.idx.GetIndex()
-	if candidate := normalizeWorkspaceTypeCandidate(name); candidate != "" {
+	if candidate := strings.TrimSpace(name); candidate != "" {
 		if sym := idx.GetByFQN(candidate); sym != nil && sym.Kind == indexer.KindFunction {
 			return resolvedFunction(sym), true
 		}
@@ -537,7 +537,7 @@ func (r workspaceSymbolResolver) resolveClassSymbol(name string) (*indexer.Symbo
 	}
 
 	idx := r.idx.GetIndex()
-	if candidate := normalizeWorkspaceTypeCandidate(name); candidate != "" {
+	if candidate := strings.TrimSpace(name); candidate != "" {
 		sym := idx.GetByFQN(candidate)
 		if sym != nil && isClassLikeKind(sym.Kind) {
 			return sym, true

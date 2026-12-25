@@ -240,10 +240,34 @@ func (idx *Index) Size() int {
 }
 
 // GetByFQN returns the symbol with the given fully-qualified name, or nil.
+// Accepts names with or without a leading backslash without heap-allocating
+// when prepending the backslash for typical FQN lengths.
 func (idx *Index) GetByFQN(fqn string) *Symbol {
-	s := idx.shardFor(fqn)
+	if fqn == "" {
+		return nil
+	}
+	if fqn[0] == '\\' {
+		s := idx.shardFor(fqn)
+		s.mu.RLock()
+		sym := s.byFQN[fqn]
+		s.mu.RUnlock()
+		return sym
+	}
+	if len(fqn) < 255 {
+		var buf [256]byte
+		buf[0] = '\\'
+		copy(buf[1:], fqn)
+		keyBytes := buf[:1+len(fqn)]
+		s := &idx.shards[fnv32Bytes(keyBytes)%shards]
+		s.mu.RLock()
+		sym := s.byFQN[string(keyBytes)]
+		s.mu.RUnlock()
+		return sym
+	}
+	key := `\` + fqn
+	s := idx.shardFor(key)
 	s.mu.RLock()
-	sym := s.byFQN[fqn]
+	sym := s.byFQN[key]
 	s.mu.RUnlock()
 	return sym
 }
@@ -379,6 +403,15 @@ func fnv32(s string) uint32 {
 	var h uint32 = 2166136261
 	for i := 0; i < len(s); i++ {
 		h ^= uint32(s[i])
+		h *= 16777619
+	}
+	return h
+}
+
+func fnv32Bytes(b []byte) uint32 {
+	var h uint32 = 2166136261
+	for _, c := range b {
+		h ^= uint32(c)
 		h *= 16777619
 	}
 	return h
