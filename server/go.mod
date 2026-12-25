@@ -33,4 +33,4 @@ toolchain go1.26.12
 // array-shape and callable fixes, and more conservative empty-array diagnostics.
 // Sibling override: make test-server-dev.
 // Checklist: make pin-parser-checklist
-require github.com/ayanozturk/tusk v1.0.1-0.20261225230652-7e2e969dd06a
+require github.com/ayanozturk/tusk v1.0.1-0.20261225232141-73a80b15693c
