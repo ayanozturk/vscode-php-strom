@@ -2,7 +2,7 @@
   "name": "phpstrom",
   "displayName": "PHP Strom",
   "description": "Open-source PHP language support for VS Code with workspace indexing, diagnostics, navigation, completion, and signature help.",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "publisher": "AOSSoftware",
   "license": "MIT",
   "repository": {
@@ -34,7 +34,10 @@
   "main": "./dist/extension.js",
   "contributes": {
     "mcpServerDefinitionProviders": [
-      { "id": "phpstrom.tusk", "label": "PHP Strom" }
+      {
+        "id": "phpstrom.tusk",
+        "label": "PHP Strom"
+      }
     ],
     "viewsContainers": {
       "activitybar": [
