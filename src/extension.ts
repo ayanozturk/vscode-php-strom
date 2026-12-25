@@ -432,7 +432,12 @@ async function ensureExecutable(targetPath: string, platform: NodeJS.Platform): 
 
 function getConfiguration(): Record<string, unknown> {
   const config = vscode.workspace.getConfiguration('phpstrom');
-  const defaultFilesExclude = ['**/.git/**', '**/node_modules/**', '**/vendor/**/{Tests,tests}/**'];
+  const defaultFilesExclude = [
+    '**/.git/**',
+    '**/node_modules/**',
+    '**/vendor/**/{Tests,tests}/**',
+    '**/vendor/**/vendor/**',
+  ];
   const filesExclude = mergeExcludePatterns(
     defaultFilesExclude,
     config.get<string[]>('files.exclude', []),

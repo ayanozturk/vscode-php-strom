@@ -832,14 +832,18 @@ func (wi *WorkspaceIndexer) collectWorkspaceFilePathsParallel(folders []Workspac
 	// Keep discovery I/O bounded so activation does not monopolise the disk.
 	sem := make(chan struct{}, 8)
 
-	var walk func(string)
-	walk = func(path string) {
+	var walk func(string, bool)
+	walk = func(path string, inVendor bool) {
 		entries, err := os.ReadDir(path)
 		if err != nil {
 			return
 		}
 
-		var subdirs []string
+		type pendingSubdir struct {
+			path     string
+			inVendor bool
+		}
+		var subdirs []pendingSubdir
 		for _, d := range entries {
 			p := filepath.Join(path, d.Name())
 			entryType := d.Type()
@@ -847,6 +851,10 @@ func (wi *WorkspaceIndexer) collectWorkspaceFilePathsParallel(folders []Workspac
 				continue
 			}
 			if d.IsDir() {
+				isVendorDir := d.Name() == "vendor"
+				if inVendor && isVendorDir {
+					continue
+				}
 				if wi.shouldExcludeDir(p) {
 					continue
 				}
@@ -855,7 +863,7 @@ func (wi *WorkspaceIndexer) collectWorkspaceFilePathsParallel(folders []Workspac
 						continue
 					}
 				}
-				subdirs = append(subdirs, p)
+				subdirs = append(subdirs, pendingSubdir{path: p, inVendor: inVendor || isVendorDir})
 			} else {
 				if !entryType.IsRegular() {
 					continue
@@ -876,16 +884,16 @@ func (wi *WorkspaceIndexer) collectWorkspaceFilePathsParallel(folders []Workspac
 			case sem <- struct{}{}:
 				// Spawn a concurrent worker for this subdirectory
 				wg.Add(1)
-				go func(dir string) {
+				go func(dir pendingSubdir) {
 					defer func() {
 						<-sem
 						wg.Done()
 					}()
-					walk(dir)
+					walk(dir.path, dir.inVendor)
 				}(subdir)
 			default:
 				// Fall back to walking sequentially in the current goroutine
-				walk(subdir)
+				walk(subdir.path, subdir.inVendor)
 			}
 		}
 	}
@@ -893,7 +901,7 @@ func (wi *WorkspaceIndexer) collectWorkspaceFilePathsParallel(folders []Workspac
 	for _, folder := range folders {
 		root := uriToPath(folder.URI)
 		if root != "" {
-			walk(root)
+			walk(root, false)
 		}
 	}
 

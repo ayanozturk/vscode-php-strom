@@ -12,7 +12,9 @@ import (
 
 	"github.com/ayanozturk/tusk/analyse"
 	"github.com/ayanozturk/tusk/ast"
+	"github.com/ayanozturk/tusk/lexer"
 	"github.com/ayanozturk/tusk/syntax"
+	"github.com/ayanozturk/tusk/token"
 
 	"github.com/ayanozturk/vscode-php-strom/indexer"
 	"github.com/ayanozturk/vscode-php-strom/lsp"
@@ -736,6 +738,28 @@ func identifierAt(text string, pos lsp.Position) string {
 	return line[start:end]
 }
 
+func isMemberAccessAt(text string, pos lsp.Position) bool {
+	line, ok := lineAt(text, int(pos.Line))
+	if !ok {
+		return false
+	}
+	col := int(pos.Character)
+	if col < 0 {
+		col = 0
+	}
+	if col > len(line) {
+		col = len(line)
+	}
+	start := col
+	for start > 0 && isIdentChar(rune(line[start-1])) {
+		start--
+	}
+	for start > 0 && (line[start-1] == ' ' || line[start-1] == '\t') {
+		start--
+	}
+	return (start >= 2 && (line[start-2:start] == "->" || line[start-2:start] == "::"))
+}
+
 func prioritizeDefinitionMatches(symbols []*indexer.Symbol, lookup string, preferKind indexer.SymbolKind) []*indexer.Symbol {
 	exactPreferred := make([]*indexer.Symbol, 0)
 	exactClassLike := make([]*indexer.Symbol, 0)
@@ -831,6 +855,10 @@ func resolveHoverSymbol(idx *indexer.WorkspaceIndexer, uri, text string, pos lsp
 
 	if sym := idx.GetIndex().GetByFQN(ensureLeadingSlash(ident)); sym != nil {
 		return sym
+	}
+
+	if !isMemberAccessAt(text, pos) && lexer.LookupKeyword(lookup, token.Position{}).Type != token.T_STRING {
+		return nil
 	}
 
 	matched := prioritizeDefinitionMatches(idx.GetIndex().GetByName(lookup), lookup, 0)

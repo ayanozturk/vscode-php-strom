@@ -474,6 +474,35 @@ class Session
 	}
 }
 
+func TestHoverProviderDoesNotMatchKeywordsToUnrelatedMethods(t *testing.T) {
+	idx := indexer.New(indexer.Config{})
+	idx.IndexDocument("file:///workspace/CreateActionLink.php", `<?php
+namespace Kreait\Firebase\Auth;
+class CreateActionLink
+{
+	public static function new(): self { return new self(); }
+}
+`)
+
+	provider := &HoverProvider{idx: idx}
+	text := `<?php
+use Kreait\Firebase\Auth\CreateActionLink;
+$e = new \RuntimeException();
+$link = CreateActionLink::new();
+`
+	lines := strings.Split(text, "\n")
+	newKeywordCol := strings.Index(lines[2], "new")
+	if hover := provider.Provide("file:///workspace/Test.php", text, lsp.Position{Line: 2, Character: uint32(newKeywordCol + 1)}); hover != nil {
+		t.Fatalf("expected no hover for PHP keyword 'new', got %q", hover.Contents.Value)
+	}
+
+	newMethodCol := strings.Index(lines[3], "::new") + 2
+	hover := provider.Provide("file:///workspace/Test.php", text, lsp.Position{Line: 3, Character: uint32(newMethodCol + 1)})
+	if hover == nil || !strings.Contains(hover.Contents.Value, `\Kreait\Firebase\Auth\CreateActionLink::new`) {
+		t.Fatalf("expected static method ::new() hover to resolve CreateActionLink::new, got %#v", hover)
+	}
+}
+
 func TestHoverProviderResolvesBackedEnumValueInsteadOfUnrelatedClass(t *testing.T) {
 	idx := indexer.New(indexer.Config{})
 	idx.IndexDocument("file:///workspace/vendor/Doctrine/Value.php", `<?php

@@ -551,6 +551,38 @@ func TestCollectWorkspaceFilePathsIndexesGitignoredVendorDependencies(t *testing
 	t.Fatalf("expected gitignored Composer dependency to be indexed, got %#v", paths)
 }
 
+func TestCollectWorkspaceFilePathsSkipsNestedVendorDirs(t *testing.T) {
+	tmpDir := t.TempDir()
+	topVendor := filepath.Join(tmpDir, "vendor", "guzzlehttp", "guzzle", "src", "Exception", "TransferException.php")
+	nestedVendor := filepath.Join(tmpDir, "vendor", "acme", "pkg", "vendor", "guzzlehttp", "guzzle", "src", "Exception", "TransferException.php")
+	for _, f := range []string{topVendor, nestedVendor} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", f, err)
+		}
+		if err := os.WriteFile(f, []byte("<?php\nnamespace GuzzleHttp\\Exception;\nclass TransferException {}\n"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+
+	wi := New(Config{Associations: []string{"**/*.php"}})
+	folders := []WorkspaceFolder{{URI: pathToURI(tmpDir), Name: "tmp"}}
+	wi.SetWorkspaceFolders(folders)
+
+	paths := wi.collectWorkspaceFilePaths(folders, wi.gitignores)
+	foundTop := false
+	for _, path := range paths {
+		if path == topVendor {
+			foundTop = true
+		}
+		if path == nestedVendor {
+			t.Fatalf("expected nested vendor file %s to be skipped, got %#v", nestedVendor, paths)
+		}
+	}
+	if !foundTop {
+		t.Fatalf("expected top-level vendor file %s to be indexed, got %#v", topVendor, paths)
+	}
+}
+
 func TestIndexWorkspaceIndexesComposerAutoloadDirsWithoutDiagnosingThem(t *testing.T) {
 	root := t.TempDir()
 	composerJSON := `{
