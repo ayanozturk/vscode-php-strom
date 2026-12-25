@@ -57,10 +57,14 @@ pin-parser-checklist:
 	@echo "    Sibling override: make test-server-dev / build-server-dev (GOWORK → local checkout)."
 
 ## build-server: compile the Go language server binaries for all marketplace targets
+## Stage builds so a failed target cannot leave a mixed set of old and new binaries.
 build-server:
 	@echo "==> Building Go language server for all targets..."
 	@mkdir -p $(BIN_DIR)
-	@for target in $(TARGETS); do \
+	@set -e; \
+	STAGING=$$(mktemp -d "$(abspath $(BIN_DIR))/.build-server.XXXXXX"); \
+	trap 'rm -rf "$$STAGING"' 0; \
+	for target in $(TARGETS); do \
 		PLATFORM=$${target%-*}; \
 		ARCH=$${target#*-}; \
 		GOOS="$$PLATFORM"; \
@@ -71,9 +75,20 @@ build-server:
 		OUT_NAME="$(BINARY_NAME)"; \
 		if [ "$$GOOS" = "windows" ]; then OUT_NAME="$(BINARY_NAME).exe"; fi; \
 		echo "    $$PLATFORM/$$ARCH -> $$OUT_DIR/$$OUT_NAME"; \
-		mkdir -p "$$OUT_DIR"; \
-		cd $(SERVER_DIR) && GOWORK=off GOOS="$$GOOS" GOARCH="$$GOARCH" $(GO) build $(GOFLAGS) -o "../$$OUT_DIR/$$OUT_NAME" .; \
-		cd ..; \
+		mkdir -p "$$STAGING/$$target"; \
+		OUT="$$STAGING/$$target/$$OUT_NAME"; \
+		if ! (cd $(SERVER_DIR) && GOWORK=off GOOS="$$GOOS" GOARCH="$$GOARCH" $(GO) build $(GOFLAGS) -o "$$OUT" .); then \
+			echo "ERROR: Go build failed for $$target." >&2; \
+			exit 1; \
+		fi; \
+		if [ ! -f "$$OUT" ] || [ ! -s "$$OUT" ]; then \
+			echo "ERROR: Go build produced no binary for $$target." >&2; \
+			exit 1; \
+		fi; \
+	done; \
+	for target in $(TARGETS); do \
+		mkdir -p "$(BIN_DIR)/$$target"; \
+		mv -f "$$STAGING/$$target/"* "$(BIN_DIR)/$$target/"; \
 	done
 
 ## build-server-local: compile the host binary using the parser version pinned in server/go.mod

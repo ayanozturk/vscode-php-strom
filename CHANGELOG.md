@@ -2,19 +2,20 @@
 
 All notable changes to PHP Strom are documented in this file.
 
-## Unreleased
+## 1.1.1 (Unreleased)
 
 ### Changed
 
-- Updated the pinned Tusk analyser to share structured generic inference across functions and methods, validate supported method/constructor arguments against template bounds, and preserve those bounds in inferred returns. Nullable template arguments forwarded to other calls retain their declared bounds.
-
-## 1.1.1 - 2026-10-27
-
-### Changed
-
+- Faster diagnostic and editor position mapping on long ASCII lines, including in files that also contain Unicode. Unicode positions and CRLF line endings are handled as before.
 - Faster diagnostics: positions are resolved through a per-document line table instead of rescanning and copying the document for every diagnostic (about 3.5x faster on a 300 KB file).
 - Faster hover and go-to-definition: type inference now skips functions that cannot contain the requested line (about 13x faster on a 300 KB file; bundled Tusk parser updated).
 - Faster symbol-name lookups and unchanged-document re-indexing, lower per-keystroke cost when applying edits, and cheaper signature help and suppression-comment scanning.
+- Updated the pinned Tusk analyser to share structured generic inference across functions and methods, validate supported method/constructor arguments against template bounds, and preserve those bounds in inferred returns. Nullable template arguments forwarded to other calls retain their declared bounds.
+
+### Fixed
+
+- On macOS and Linux, the language server can start from a read-only installation when its bundled binary is already executable. The extension still tries to repair a missing execute bit.
+- Packaging stops if any of the six platform builds fails or produces no binary, rather than replacing the binaries with an incomplete set.
 
 ## 1.1.0 - 2026-10-13
 

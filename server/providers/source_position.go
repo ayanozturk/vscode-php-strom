@@ -13,18 +13,37 @@ import (
 // sourcePositionMapper converts the parser's one-based rune coordinates into
 // the zero-based UTF-16 code-unit coordinates required by LSP.
 type sourcePositionMapper struct {
-	source     string
-	lineStarts []int
+	source        string
+	lineStarts    []int
+	nonASCIILines []uint64
 }
 
 func newSourcePositionMapper(source string) sourcePositionMapper {
 	starts := []int{0}
+	// The bitmap is allocated only when a non-ASCII byte is seen and
+	// covers only the range through the last non-ASCII line. Invalid
+	// UTF-8 bytes also take the existing decoding path.
+	var nonASCII []uint64
+	marked := false
 	for index := 0; index < len(source); index++ {
 		if source[index] == '\n' {
 			starts = append(starts, index+1)
+			marked = false
+		} else if source[index] >= utf8.RuneSelf && !marked {
+			line := len(starts) - 1
+			for len(nonASCII) <= line/64 {
+				nonASCII = append(nonASCII, 0)
+			}
+			nonASCII[line/64] |= uint64(1) << (uint(line) % 64)
+			marked = true
 		}
 	}
-	return sourcePositionMapper{source: source, lineStarts: starts}
+	return sourcePositionMapper{source: source, lineStarts: starts, nonASCIILines: nonASCII}
+}
+
+func (m sourcePositionMapper) lineIsASCII(line int) bool {
+	word := uint(line) / 64
+	return word >= uint(len(m.nonASCIILines)) || m.nonASCIILines[word]&(uint64(1)<<(uint(line)%64)) == 0
 }
 
 func (m sourcePositionMapper) pointRange(line, column int) lsp.Range {
@@ -60,6 +79,9 @@ func (m sourcePositionMapper) position(line, column int) (lsp.Position, bool) {
 	}
 
 	targetRune := column - 1
+	if m.lineIsASCII(lineIndex) {
+		return lsp.Position{Line: uint32(lineIndex), Character: uint32(min(targetRune, len(lineText)))}, targetRune <= len(lineText)
+	}
 	runeIndex := 0
 	utf16Column := 0
 	for _, value := range lineText {
@@ -88,6 +110,15 @@ func (m sourcePositionMapper) positionFromByteOffset(offset int) lsp.Position {
 		offset = len(m.source)
 	}
 	line := sort.Search(len(m.lineStarts), func(i int) bool { return m.lineStarts[i] > offset }) - 1
+	if m.lineIsASCII(line) {
+		// An ASCII byte is one UTF-16 unit, except that CR in a CRLF
+		// is not part of the line's text.
+		column := offset - m.lineStarts[line]
+		if column > 0 && offset < len(m.source) && m.source[offset] == '\n' && m.source[offset-1] == '\r' {
+			column--
+		}
+		return lsp.Position{Line: uint32(line), Character: uint32(column)}
+	}
 	column := 0
 	for i := m.lineStarts[line]; i < offset; {
 		if m.source[i] == '\r' && i+1 == offset && offset < len(m.source) && m.source[offset] == '\n' {
@@ -168,6 +199,12 @@ func (m sourcePositionMapper) runePositionToByte(line, column int) (int, bool) {
 		lineEnd--
 	}
 	target := column - 1
+	if m.lineIsASCII(line - 1) {
+		if target > lineEnd-lineStart {
+			return 0, false
+		}
+		return lineStart + target, true
+	}
 	for offset, count := lineStart, 0; ; {
 		if count == target {
 			return offset, true

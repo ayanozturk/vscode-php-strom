@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"strings"
 	"testing"
 
 	goparser "github.com/ayanozturk/tusk/diag"
@@ -201,5 +202,60 @@ func TestByteSpanFromRunePositionsMatchesDiag(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSourcePositionMapperMixedASCIILines(t *testing.T) {
+	// Cover a bitmap word edge, an invalid byte, and ASCII after the
+	// final represented word. Keep CRLF, empty lines and a trailing CR.
+	source := "a🙂b\r\n" + strings.Repeat("ab\r\n", 62) + "é\r\ncd\r\n\xff\r\n\r\n" + strings.Repeat("xy\n", 62) + "tail\r"
+	mapper := newSourcePositionMapper(source)
+	for line, want := range map[int]bool{0: false, 1: true, 62: true, 63: false, 64: true, 65: false, 66: true, 129: true} {
+		if got := mapper.lineIsASCII(line); got != want {
+			t.Errorf("line %d ASCII flag = %t, want %t", line, got, want)
+		}
+	}
+
+	slow := mapper
+	slow.nonASCIILines = make([]uint64, (len(slow.lineStarts)+63)/64)
+	for i := range slow.nonASCIILines {
+		slow.nonASCIILines[i] = ^uint64(0)
+	}
+	for line := 0; line <= len(mapper.lineStarts)+1; line++ {
+		for col := -1; col <= 7; col++ {
+			got, gotOK := mapper.position(line, col)
+			want, wantOK := slow.position(line, col)
+			if got != want || gotOK != wantOK {
+				t.Errorf("position(%d,%d) = %v:%t, want %v:%t", line, col, got, gotOK, want, wantOK)
+			}
+			gotByte, gotOK := mapper.runePositionToByte(line, col)
+			wantByte, wantOK := slow.runePositionToByte(line, col)
+			if gotByte != wantByte || gotOK != wantOK {
+				t.Errorf("runePositionToByte(%d,%d) = %d:%t, want %d:%t", line, col, gotByte, gotOK, wantByte, wantOK)
+			}
+		}
+	}
+	for offset := -1; offset <= len(source)+1; offset++ {
+		got := mapper.positionFromByteOffset(offset)
+		want := goparser.UTF16PositionFromByteOffset([]byte(source), offset)
+		if got.Line != want.Line || got.Character != want.Character {
+			t.Errorf("offset %d = %v, want %v", offset, got, want)
+		}
+	}
+}
+
+func BenchmarkPositionFromByteOffsetLongLine(b *testing.B) {
+	for _, tc := range []struct{ name, prefix string }{{"ASCII", "a"}, {"Unicode", "🙂"}, {"MixedASCII", "🙂\r\na"}} {
+		b.Run(tc.name, func(b *testing.B) {
+			source := "<?php " + tc.prefix + strings.Repeat("a", 64*1024)
+			m := newSourcePositionMapper(source)
+			b.ReportAllocs()
+			for b.Loop() {
+				got := m.positionFromByteOffset(len(source))
+				if got.Character == 0 {
+					b.Fatal("empty position")
+				}
+			}
+		})
 	}
 }
