@@ -3,6 +3,7 @@
 BINARY_NAME := phpstrom
 BIN_DIR     := bin
 SERVER_DIR  := server
+MCP_DIR ?= mcp
 GO          := go
 NPM         := npm
 MAKE_CMD    := $(MAKE)
@@ -81,7 +82,10 @@ build-server:
 			echo "ERROR: Go build failed for $$target." >&2; \
 			exit 1; \
 		fi; \
-		if [ ! -f "$$OUT" ] || [ ! -s "$$OUT" ]; then \
+		MCP_OUT="$$STAGING/$$target/tusk-mcp"; \
+		if [ "$$GOOS" = "windows" ]; then MCP_OUT="$$MCP_OUT.exe"; fi; \
+		(cd "$(MCP_DIR)" && GOWORK=off CGO_ENABLED=0 GOOS="$$GOOS" GOARCH="$$GOARCH" $(GO) build -trimpath -ldflags="-s -w" -o "$$MCP_OUT" .); \
+		if [ ! -s "$$MCP_OUT" ] || [ ! -f "$$OUT" ] || [ ! -s "$$OUT" ]; then \
 			echo "ERROR: Go build produced no binary for $$target." >&2; \
 			exit 1; \
 		fi; \

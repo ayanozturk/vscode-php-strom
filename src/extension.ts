@@ -1,3 +1,4 @@
+import { registerTusk } from './client/mcp.js';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs/promises';
@@ -37,6 +38,7 @@ type PhpExtensionConflict = {
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   outputChannel = vscode.window.createOutputChannel('PHP Strom');
   context.subscriptions.push(outputChannel);
+  registerTusk(context, ensureExecutable, outputChannel);
   diagnosticsTreeProvider = new ProjectDiagnosticsTreeProvider();
   const diagnosticsTreeView = vscode.window.createTreeView('phpstromProblems', {
     treeDataProvider: diagnosticsTreeProvider,

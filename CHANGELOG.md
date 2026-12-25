@@ -2,6 +2,14 @@
 
 All notable changes to PHP Strom are documented in this file.
 
+## 1.1.3 (Unreleased)
+
+- Add validated whitespace fix previews through `tusk_fix` and discover supported rules with `tusk_rules`.
+
+## 1.1.2 (Unreleased)
+
+- Bundle Tusk MCP for all six desktop targets and register it automatically for trusted workspace folders on supported VS Code hosts. Set `phpstrom.mcp.enabled` to false to opt out.
+
 ## 1.1.1 (Unreleased)
 
 ### Changed

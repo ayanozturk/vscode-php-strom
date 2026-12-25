@@ -10,6 +10,7 @@ test/**
 out/**
 node_modules/**
 .cache/**
+bin/.build-server*/**
 bin/phpstrom
 bin/phpstrom.exe
 bin/*/phpls
@@ -20,3 +21,4 @@ tsconfig*.json
 webpack.config.js
 .eslintrc.json
 Makefile
+mcp/**

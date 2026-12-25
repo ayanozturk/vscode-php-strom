@@ -4,6 +4,23 @@ Open-source PHP language support for VS Code. A TypeScript client talks to a bun
 
 Not a complete Intelephense/PhpStorm stand-in. Unimplemented LSP features (formatting, rename, folding, code actions, code lens, inlay hints, document links, type hierarchy, implementations, references, highlights, and similar) are not advertised until implemented.
 
+## Tusk MCP for AI tools
+
+The PHP Strom VSIX includes the Tusk MCP server for macOS, Linux and Windows
+on x64 and ARM64. On VS Code hosts with native MCP provider support, open
+a trusted local PHP workspace and run **MCP: List Servers**. Select **Tusk**
+and approve the server if prompted. VS Code controls tool discovery, startup
+and permissions. No separate Go installation or `.vscode/mcp.json` is needed.
+Other editors and external clients manage their own MCP configurations.
+
+The extension advertises one local stdio server per supported workspace folder.
+Each server can read PHP files under that folder. It provides 16 read-only tools,
+including semantic search, diagnostics, call graphs, validated style fixes and edit previews. Tool
+results can be passed to your model by the client. Watch mode is enabled,
+with full-scan fallback. Persistent disk caching is off. Disable
+`phpstrom.mcp.enabled` to withdraw the provider's definitions. Remove any
+manual Tusk entry you previously added if you see duplicate servers.
+
 ## What it does now
 
 - Workspace indexing of PHP files, with bundled extension stubs and Composer PHP-version detection (`auto` → `composer.json`, else 8.3)
