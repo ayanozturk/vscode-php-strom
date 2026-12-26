@@ -2743,3 +2743,78 @@ func TestNormalizeWorkspaceTypeCandidate(t *testing.T) {
 	}
 }
 
+func TestDiagnosticsProvider_PHPDocClassConstantAndUtilityTypes(t *testing.T) {
+	idx := indexer.New(indexer.Config{})
+	const uri = "file:///workspace/Reporter.php"
+	const source = `<?php
+namespace App;
+
+final class Reporter
+{
+    public const FORMAT_TABLE = 'table';
+    public const FORMAT_PLAIN = 'plain';
+    public const FLAG_A = 1;
+    public const FLAG_B = 2;
+
+    /** @var array<string, int> */
+    public const WEIGHTS = ['low' => 1, 'high' => 2];
+
+    /**
+     * @param self::FORMAT_* $format
+     * @param int-mask-of<self::FLAG_*> $flags
+     * @param key-of<self::WEIGHTS> $weightKey
+     * @return self::FORMAT_*
+     */
+    public function render(string $format, int $flags, string $weightKey): string
+    {
+        return $format;
+    }
+
+    /**
+     * @param MissingReporter::FORMAT_* $badClass
+     * @param self::FORMAT_* $badNative
+     */
+    public function broken(string $badClass, int $badNative): void
+    {
+    }
+}
+
+function useReporter(Reporter $reporter): string
+{
+    $ok = $reporter->render('table', 1, 'low');
+    $reporter->render('xml', 1, 'low');
+    return $ok;
+}
+`
+	idx.IndexDocument(uri, source)
+	p := &DiagnosticsProvider{idx: idx, cache: newSemanticDocumentCache()}
+	diags := p.Analyse(uri, source)
+
+	var phpDocClass, phpDocParam, argType int
+	for _, diag := range diags {
+		code, _ := diag.Code.(string)
+		switch code {
+		case "Level2.PHPDocClass":
+			phpDocClass++
+			if diag.Range.Start.Line != 28 {
+				t.Fatalf("unexpected Level2.PHPDocClass location: %+v", diag)
+			}
+		case "Level2.PHPDocParamType":
+			phpDocParam++
+			if diag.Range.Start.Line != 28 {
+				t.Fatalf("unexpected Level2.PHPDocParamType location: %+v", diag)
+			}
+		case "A.ARG.TYPE":
+			argType++
+			if diag.Range.Start.Line != 36 {
+				t.Fatalf("unexpected A.ARG.TYPE location (clean control or wrong line): %+v", diag)
+			}
+		case "Level2.PHPDocReturnType", "A.RETURN.TYPE":
+			t.Fatalf("unexpected diagnostic on clean class-constant/utility PHPDoc control: %+v", diag)
+		}
+	}
+	if phpDocClass != 1 || phpDocParam != 1 || argType != 1 {
+		t.Fatalf("expected 1 Level2.PHPDocClass, 1 Level2.PHPDocParamType, and 1 A.ARG.TYPE; got %d/%d/%d (%+v)", phpDocClass, phpDocParam, argType, diags)
+	}
+}
+

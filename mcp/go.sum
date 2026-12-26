@@ -1,5 +1,5 @@
-github.com/ayanozturk/tusk v1.0.1-0.20261226200856-d4eeed7074f0 h1:lbf7T6nAiZfsI1Y8PJFHPZS1WIa2mVJ28G5vIYIXMV0=
-github.com/ayanozturk/tusk v1.0.1-0.20261226200856-d4eeed7074f0/go.mod h1:gEaRju4rIxd0Rl598YpwzksDjqzezAygpOM/hu0mqvQ=
+github.com/ayanozturk/tusk v1.0.1-dev.3 h1:o0Op5iO0nSjSEKjrneQo0Yn6fO/PdzFcGzSQjnYNz7Q=
+github.com/ayanozturk/tusk v1.0.1-dev.3/go.mod h1:gEaRju4rIxd0Rl598YpwzksDjqzezAygpOM/hu0mqvQ=
 github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
 github.com/golang-jwt/jwt/v5 v5.3.1/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=

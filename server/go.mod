@@ -30,7 +30,9 @@ toolchain go1.26.12
 // retry-loop catch assignments. Callback contracts now retain signature metadata,
 // infer supported closure/arrow returns, and preserve generic call-site bindings.
 // It also includes compound-guard narrowing, integer-range return compatibility,
-// array-shape and callable fixes, and more conservative empty-array diagnostics.
+// array-shape and callable fixes, more conservative empty-array diagnostics,
+// and PHPDoc class-constant (self::CONST_*, ClassName::CONST_*) and utility
+// types (int-mask, int-mask-of, key-of, value-of).
 // Sibling override: make test-server-dev.
 // Checklist: make pin-parser-checklist
-require github.com/ayanozturk/tusk v1.0.1-0.20261226200856-d4eeed7074f0
+require github.com/ayanozturk/tusk v1.0.1-dev.3
