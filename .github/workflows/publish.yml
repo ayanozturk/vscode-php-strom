@@ -35,4 +35,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Publish the same VSIX to both registries
+        env:
+          VERIFY_RELEASE_VCS: "1"
         run: make publish-all

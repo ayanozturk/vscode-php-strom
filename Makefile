@@ -62,7 +62,20 @@ pin-parser-checklist:
 build-server:
 	@echo "==> Building Go language server for all targets..."
 	@mkdir -p $(BIN_DIR)
-	@set -e; \
+	@set -eu; \
+	TOOLCHAIN=$$(awk '$$1 == "toolchain" { print $$2; exit }' "$(SERVER_DIR)/go.mod"); \
+	MCP_TOOLCHAIN=$$(awk '$$1 == "toolchain" { print $$2; exit }' "$(MCP_DIR)/go.mod"); \
+	if [ -z "$$TOOLCHAIN" ] || [ "$$TOOLCHAIN" != "$$MCP_TOOLCHAIN" ]; then \
+		echo "ERROR: server and MCP must pin the same Go toolchain." >&2; exit 1; \
+	fi; \
+	TUSK_PIN=$$(awk '$$1 == "require" && $$2 == "github.com/ayanozturk/tusk" { print $$3; exit }' "$(SERVER_DIR)/go.mod"); \
+	MCP_TUSK_PIN=$$(awk '$$1 == "require" && $$2 == "github.com/ayanozturk/tusk" { print $$3; exit }' "$(MCP_DIR)/go.mod"); \
+	if [ -z "$$TUSK_PIN" ] || [ "$$TUSK_PIN" != "$$MCP_TUSK_PIN" ]; then \
+		echo "ERROR: server and MCP must pin the same Tusk version." >&2; exit 1; \
+	fi; \
+	REVISION=""; \
+	if [ "$${VERIFY_RELEASE_VCS:-0}" = "1" ]; then REVISION=$$(git rev-parse HEAD); fi; \
+	export GOTOOLCHAIN="$$TOOLCHAIN"; \
 	STAGING=$$(mktemp -d "$(abspath $(BIN_DIR))/.build-server.XXXXXX"); \
 	trap 'rm -rf "$$STAGING"' 0; \
 	for target in $(TARGETS); do \
@@ -89,6 +102,9 @@ build-server:
 			echo "ERROR: Go build produced no binary for $$target." >&2; \
 			exit 1; \
 		fi; \
+		for binary in "$$OUT" "$$MCP_OUT"; do \
+			GO="$(GO)" sh test/check-go-binary.sh "$$binary" "$$TOOLCHAIN" "$$GOOS" "$$GOARCH" "$$TUSK_PIN" "$$REVISION"; \
+		done; \
 	done; \
 	for target in $(TARGETS); do \
 		mkdir -p "$(BIN_DIR)/$$target"; \
