@@ -37,6 +37,8 @@ jobs:
           node --test test/mcp.cjs
           (cd mcp && GOWORK=off go test ./...)
       - name: Build the release-shaped VSIX
+        env:
+          VERIFY_RELEASE_VCS: "1"
         run: make package
       - name: Run the installed extension in a real VS Code host
         timeout-minutes: 5
