@@ -2,6 +2,15 @@ name: Publish extension
 
 on:
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA that passed release validation
+        required: true
+        type: string
+      expected_version:
+        description: Extension version that passed release validation
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -15,17 +24,46 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      OVSX_PAT: ${{ secrets.OVSX_PAT }}
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
     steps:
-      - name: Check out repository
+      - name: Verify the dispatch matches the validated commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Enter the full lowercase commit SHA that passed release validation."
+            exit 1
+          fi
+          if [[ "$EXPECTED_SHA" != "$GITHUB_SHA" || "$EXPECTED_SHA" != "$GITHUB_WORKFLOW_SHA" ]]; then
+            echo "::error::This dispatch does not match the validated commit; stop and revalidate main."
+            exit 1
+          fi
+      - name: Check out the validated commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
+      - name: Verify the checkout and extension version
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::The checkout does not match the validated commit."
+            exit 1
+          fi
+          node <<'NODE'
+          const { version } = require('./package.json');
+          if (!version || version !== process.env.EXPECTED_VERSION) {
+            console.error('::error::The extension version does not match the validated version.');
+            process.exit(1);
+          }
+          NODE
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -37,4 +75,6 @@ jobs:
       - name: Publish the same VSIX to both registries
         env:
           VERIFY_RELEASE_VCS: "1"
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: make publish-all
