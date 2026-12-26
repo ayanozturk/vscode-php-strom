@@ -2,28 +2,30 @@
 
 All notable changes to PHP Strom are documented in this file.
 
-## 1.1.3 (Unreleased)
+## 1.1.11
 
-- Add validated whitespace fix previews through `tusk_fix` and discover supported rules with `tusk_rules`.
+This update includes the work from the unreleased 1.1.1–1.1.10 builds.
 
-## 1.1.2 (Unreleased)
+### Added
 
 - Bundle Tusk MCP for all six desktop targets and register it automatically for trusted workspace folders on supported VS Code hosts. Set `phpstrom.mcp.enabled` to false to opt out.
-
-## 1.1.1 (Unreleased)
+- Preview validated whitespace fixes through `tusk_fix` and discover supported rules with `tusk_rules`.
 
 ### Changed
 
 - Faster diagnostic and editor position mapping on long ASCII lines, including in files that also contain Unicode. Unicode positions and CRLF line endings are handled as before.
-- Faster diagnostics: positions are resolved through a per-document line table instead of rescanning and copying the document for every diagnostic (about 3.5x faster on a 300 KB file).
-- Faster hover and go-to-definition: type inference now skips functions that cannot contain the requested line (about 13x faster on a 300 KB file; bundled Tusk parser updated).
-- Faster symbol-name lookups and unchanged-document re-indexing, lower per-keystroke cost when applying edits, and cheaper signature help and suppression-comment scanning.
-- Updated the pinned Tusk analyser to share structured generic inference across functions and methods, validate supported method/constructor arguments against template bounds, and preserve those bounds in inferred returns. Nullable template arguments forwarded to other calls retain their declared bounds.
+- Resolve diagnostic positions through a per-document line table instead of rescanning and copying the document for every diagnostic (about 3.5× faster in the 300 KB benchmark).
+- Speed up hover and go-to-definition by skipping functions that cannot contain the requested line during type inference (about 13× faster in the 300 KB benchmark).
+- Reduce copying and allocations when indexing workspaces and running diagnostics, with faster symbol lookups, cheaper re-indexing of unchanged documents, lower per-keystroke costs, and faster signature help and suppression scanning.
+- Update the bundled Tusk analyser to share structured generic inference across functions and methods, validate supported method and constructor arguments against template bounds, and preserve those bounds in inferred returns and when forwarding nullable template arguments.
 
 ### Fixed
 
+- Skip nested vendor folders during workspace discovery, and prevent unrelated method results when hovering over PHP keywords.
+- Improve parser handling of PHP 8.3 readonly anonymous classes and interpolated `${...}` statement expressions.
 - On macOS and Linux, the language server can start from a read-only installation when its bundled binary is already executable. The extension still tries to repair a missing execute bit.
-- Packaging stops if any of the six platform builds fails or produces no binary, rather than replacing the binaries with an incomplete set.
+- Packaging stops if a platform build fails or produces no binary. Packaged language-server and MCP executables now use the same verified Go patch release and Tusk revision.
+- Update the system dependency linked by the Windows MCP executables.
 
 ## 1.1.0 - 2026-10-13
 
