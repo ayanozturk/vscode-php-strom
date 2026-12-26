@@ -1,10 +1,10 @@
 module github.com/ayanozturk/vscode-php-strom/mcp
 
-go 1.26.0
+go 1.27.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
-require github.com/ayanozturk/tusk v1.0.1-dev.4
+require github.com/ayanozturk/tusk v1.0.1-dev.10
 
 require github.com/modelcontextprotocol/go-sdk v1.9.1
 

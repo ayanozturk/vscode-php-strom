@@ -1,8 +1,8 @@
 module github.com/ayanozturk/vscode-php-strom
 
-go 1.26.0
+go 1.27.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 // Pin tracks tusk main. Recent notable fixes (see tusk's
 // own commit history for detail): Phase 4 CST-direct analysis path
@@ -35,4 +35,4 @@ toolchain go1.26.12
 // types (int-mask, int-mask-of, key-of, value-of).
 // Sibling override: make test-server-dev.
 // Checklist: make pin-parser-checklist
-require github.com/ayanozturk/tusk v1.0.1-dev.4
+require github.com/ayanozturk/tusk v1.0.1-dev.10
