@@ -52,7 +52,7 @@ disables that warning only for the install child process. Our packaging path has
 
 ## Release
 
-Move the entries under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) into the new version, then bump and validate the extension with `make release`. After the version commit is on `main`, run the **Publish extension** GitHub Actions workflow. It packages one VSIX and publishes that exact file to both the VS Code Marketplace and Open VSX.
+Move the entries under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) into the new version, then bump and validate the extension with `make release`. After the version commit is on `main` and has passed release validation, run the **Publish extension** GitHub Actions workflow on `main` with that full lowercase commit SHA (`expected_sha`) and the version from `package.json` (`expected_version`). The workflow stops before packaging if the commit or version differs. If `main` has moved, revalidate it before dispatching again. The workflow packages one VSIX and publishes that exact file to both the VS Code Marketplace and Open VSX.
 
 The workflow requires repository Actions secrets named `VSCE_PAT` and `OVSX_PAT`. The equivalent local command is:
 
