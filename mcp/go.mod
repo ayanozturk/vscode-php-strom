@@ -4,7 +4,7 @@ go 1.26.0
 
 toolchain go1.26.12
 
-require github.com/ayanozturk/tusk v1.0.1-dev.3
+require github.com/ayanozturk/tusk v1.0.1-dev.4
 
 require github.com/modelcontextprotocol/go-sdk v1.9.1
 

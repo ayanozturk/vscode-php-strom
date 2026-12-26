@@ -2818,3 +2818,91 @@ function useReporter(Reporter $reporter): string
 	}
 }
 
+func TestDiagnosticsProvider_ConditionAssignmentAndReceiverByRefVariableFlow(t *testing.T) {
+	idx := indexer.New(indexer.Config{})
+	const uri = "file:///workspace/src/ConditionFlow.php"
+	source := `<?php
+class Runner
+{
+    public function execute(string $cmd, &$output = null): int
+    {
+        $output = $cmd;
+        return 0;
+    }
+}
+
+class Service
+{
+    private Runner $runner;
+
+    public function __construct(Runner $runner)
+    {
+        $this->runner = $runner;
+    }
+
+    public function clean(string $path, Runner $paramRunner, bool $flag, bool $otherFlag): void
+    {
+        if ($flag && false !== $pos = strrpos($path, '/')) {
+            echo $pos;
+        }
+        if (!$flag || !($dir = getenv('HOME'))) {
+            return;
+        }
+        echo $dir;
+
+        if ($otherFlag) {
+            $maybe = 'a';
+        }
+        if (isset($maybe)) {
+            echo $maybe;
+        }
+        echo $coalesced ?? 'fallback';
+
+        $local = new Runner();
+        $local->execute('ls', $localOut);
+        echo $localOut;
+
+        $paramRunner->execute('ls', $paramOut);
+        echo $paramOut;
+
+        $this->runner->execute('ls', $propOut);
+        echo $propOut;
+    }
+
+    public function failing(string $path, bool $flag): void
+    {
+        if ($flag && false !== $pos = strrpos($path, '/')) {
+            echo $pos;
+        }
+        echo $pos;
+
+        if ($flag) {
+            $guarded = 'ok';
+        }
+        if (!isset($guarded)) {
+            echo $guarded;
+        }
+    }
+}
+`
+	idx.IndexDocument(uri, source)
+	p := &DiagnosticsProvider{idx: idx, cache: newSemanticDocumentCache()}
+	diags := p.Analyse(uri, source)
+
+	var varDiags []lsp.Diagnostic
+	for _, diag := range diags {
+		if code, _ := diag.Code.(string); code == "Level1.Variables" {
+			varDiags = append(varDiags, diag)
+		}
+	}
+	if len(varDiags) != 2 {
+		t.Fatalf("expected exactly 2 Level1.Variables diagnostics on failing() and 0 on clean(), got %d: %+v", len(varDiags), varDiags)
+	}
+	if varDiags[0].Range.Start.Line != 53 || !strings.Contains(varDiags[0].Message, "$pos") {
+		t.Fatalf("unexpected first Level1.Variables diagnostic: %+v", varDiags[0])
+	}
+	if varDiags[1].Range.Start.Line != 59 || !strings.Contains(varDiags[1].Message, "$guarded") {
+		t.Fatalf("unexpected second Level1.Variables diagnostic: %+v", varDiags[1])
+	}
+}
+

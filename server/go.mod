@@ -35,4 +35,4 @@ toolchain go1.26.12
 // types (int-mask, int-mask-of, key-of, value-of).
 // Sibling override: make test-server-dev.
 // Checklist: make pin-parser-checklist
-require github.com/ayanozturk/tusk v1.0.1-dev.3
+require github.com/ayanozturk/tusk v1.0.1-dev.4
