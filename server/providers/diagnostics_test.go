@@ -2906,3 +2906,101 @@ class Service
 	}
 }
 
+func TestDiagnosticsInheritedPHPDocAndImportedTypeAliases(t *testing.T) {
+	idx := indexer.New(indexer.Config{})
+	contractURI := "file:///project/src/Contract.php"
+	contractSrc := `<?php
+namespace App;
+
+/**
+ * @phpstan-type Payload array{id: int, label: string}
+ */
+interface WorkerContract
+{
+    /**
+     * @param string $name
+     * @return string
+     */
+    public function greet($name);
+
+    public function strictCount(int $count): int;
+}
+`
+	implURI := "file:///project/src/Impl.php"
+	implSrc := `<?php
+namespace App;
+
+/**
+ * @phpstan-import-type Payload from WorkerContract as LocalPayload
+ */
+class Worker implements WorkerContract
+{
+    /**
+     * @var array
+     * @phpstan-var LocalPayload
+     */
+    private $payload;
+
+    /**
+     * @param array $payload
+     * @phpstan-param LocalPayload $payload
+     */
+    public function __construct(array $payload)
+    {
+        $this->payload = $payload;
+    }
+
+    public function greet($name)
+    {
+        return $name;
+    }
+
+    public function strictCount($count): int
+    {
+        return (int) $count;
+    }
+
+    /**
+     * @phpstan-param LocalPayload $payload
+     */
+    public function accept(array $payload): void
+    {
+        $this->payload = $payload;
+    }
+
+    public function trigger(): void
+    {
+        $this->accept(['id' => 1, 'label' => 'ok']);
+        $this->accept('invalid');
+    }
+}
+`
+	idx.IndexDocument(contractURI, contractSrc)
+	idx.IndexDocument(implURI, implSrc)
+
+	p := &DiagnosticsProvider{idx: idx, cache: newSemanticDocumentCache()}
+	diags := p.Analyse(implURI, implSrc)
+
+	var missingParam, argType, unexpected []lsp.Diagnostic
+	for _, diag := range diags {
+		code, _ := diag.Code.(string)
+		switch code {
+		case "Level6.MissingParameterType":
+			missingParam = append(missingParam, diag)
+		case "A.ARG.TYPE":
+			argType = append(argType, diag)
+		case "Level2.PHPDocClass", "Level6.MissingReturnType", "Level6.MissingIterableValueType", "Level6.MissingPropertyType":
+			unexpected = append(unexpected, diag)
+		}
+	}
+	if len(unexpected) != 0 {
+		t.Fatalf("expected no false-positive PHPDoc/Level6 diagnostics on clean controls, got %+v", unexpected)
+	}
+	if len(missingParam) != 1 || missingParam[0].Range.Start.Line != 28 {
+		t.Fatalf("expected 1 Level6.MissingParameterType on strictCount() widening (line 28), got %+v", missingParam)
+	}
+	if len(argType) != 1 || argType[0].Range.Start.Line != 44 {
+		t.Fatalf("expected 1 A.ARG.TYPE on invalid imported-alias argument (line 44), got %+v", argType)
+	}
+}
+
