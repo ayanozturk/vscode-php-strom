@@ -57,6 +57,14 @@ pin-parser-checklist:
 	@echo "    5. Validate: make test-server   # GOWORK=off against the new pin"
 	@echo "    Sibling override: make test-server-dev / build-server-dev (GOWORK → local checkout)."
 
+# Go mod files may use a single require directive or a grouped require block.
+define tusk_pin
+awk '$$1 == "require" && $$2 == "(" { in_require = 1; next } \
+     in_require && $$1 == ")" { in_require = 0; next } \
+     $$1 == "require" && $$2 == "github.com/ayanozturk/tusk" { print $$3; exit } \
+     in_require && $$1 == "github.com/ayanozturk/tusk" { print $$2; exit }' "$(1)"
+endef
+
 ## build-server: compile the Go language server binaries for all marketplace targets
 ## Stage builds so a failed target cannot leave a mixed set of old and new binaries.
 build-server:
@@ -68,8 +76,8 @@ build-server:
 	if [ -z "$$TOOLCHAIN" ] || [ "$$TOOLCHAIN" != "$$MCP_TOOLCHAIN" ]; then \
 		echo "ERROR: server and MCP must pin the same Go toolchain." >&2; exit 1; \
 	fi; \
-	TUSK_PIN=$$(awk '$$1 == "require" && $$2 == "github.com/ayanozturk/tusk" { print $$3; exit }' "$(SERVER_DIR)/go.mod"); \
-	MCP_TUSK_PIN=$$(awk '$$1 == "require" && $$2 == "github.com/ayanozturk/tusk" { print $$3; exit }' "$(MCP_DIR)/go.mod"); \
+	TUSK_PIN=$$($(call tusk_pin,$(SERVER_DIR)/go.mod)); \
+	MCP_TUSK_PIN=$$($(call tusk_pin,$(MCP_DIR)/go.mod)); \
 	if [ -z "$$TUSK_PIN" ] || [ "$$TUSK_PIN" != "$$MCP_TUSK_PIN" ]; then \
 		echo "ERROR: server and MCP must pin the same Tusk version." >&2; exit 1; \
 	fi; \

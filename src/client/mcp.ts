@@ -4,8 +4,15 @@ import * as vscode from 'vscode';
 // Keep the language client compatible with the extension's VS Code 1.89 floor.
 // Newer extension hosts expose this additional API at runtime.
 interface McpApi {
-  McpStdioServerDefinition?: typeof vscode.McpStdioServerDefinition;
-  lm?: Pick<typeof vscode.lm, 'registerMcpServerDefinitionProvider'>;
+  McpStdioServerDefinition?: new (
+    label: string, command: string, args: string[], env: Record<string, string>, version: string
+  ) => { label: string; command: string; args: string[] };
+  lm?: {
+    registerMcpServerDefinitionProvider?: (id: string, provider: {
+      onDidChangeMcpServerDefinitions: vscode.Event<void>;
+      provideMcpServerDefinitions(): Promise<{ label: string; command: string; args: string[] }[]>;
+    }) => vscode.Disposable;
+  };
 }
 
 export function registerTusk(
@@ -13,7 +20,7 @@ export function registerTusk(
   ensureExecutable: (file: string, platform: NodeJS.Platform) => Promise<void>,
   log: vscode.OutputChannel,
 ): void {
-  const { lm, McpStdioServerDefinition: Definition } = vscode as unknown as McpApi;
+  const { lm, McpStdioServerDefinition: Definition } = vscode as typeof vscode & McpApi;
   if (!Definition || !lm?.registerMcpServerDefinitionProvider) {
     return;
   }
