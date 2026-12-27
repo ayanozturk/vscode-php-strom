@@ -45,3 +45,15 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           PHPSTROM_TEST_VSIX="phpstrom-${version}.vsix" xvfb-run -a node out/test/runTest.js
+      - name: Scan the packaged Go binaries and entry points
+        timeout-minutes: 6
+        env:
+          GOWORK: "off"
+          GOTELEMETRY: "off"
+        run: |
+          export GOBIN="$RUNNER_TEMP/go-release-scan"
+          export PATH="$GOBIN:$PATH"
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          version=$(node -p "require('./package.json').version")
+          sha256sum "phpstrom-${version}.vsix"
+          bash test/check-vsix-go-vulns.sh "phpstrom-${version}.vsix"
