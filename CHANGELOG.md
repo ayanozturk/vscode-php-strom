@@ -2,6 +2,30 @@
 
 All notable changes to PHP Strom are documented in this file.
 
+## 1.1.15
+
+### Changed
+
+- Update the bundled Tusk analyser to recognise tool-specific PHPDoc before standard tags, resolve imported type aliases, and use inherited method PHPDoc when checking for missing types.
+
+### Fixed
+
+- Build against VS Code 1.89's type definitions while keeping native MCP registration limited to hosts that support it.
+- Verify matching Tusk versions when packaging, whether each Go module uses a single-line or grouped dependency declaration.
+
+## 1.1.14 - 2026-12-26
+
+This release includes the changes listed for 1.1.11 below and the subsequent analyser updates.
+
+### Changed
+
+- Improve PHPDoc diagnostics for class-constant and utility types, including `key-of` and `int-mask-of`.
+- Improve variable-flow diagnostics for short-circuit assignments, `isset` and coalesce guards, and by-reference outputs on typed receivers.
+
+### Fixed
+
+- Avoid a crash in the bundled analyser's shared cache.
+
 ## 1.1.11
 
 This update includes the work from the unreleased 1.1.1–1.1.10 builds.
