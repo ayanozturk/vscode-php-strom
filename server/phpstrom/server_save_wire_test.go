@@ -33,9 +33,17 @@ type saveWire struct {
 
 func newSaveWire(t *testing.T, workspace string) *saveWire {
 	t.Helper()
+	return newSaveWireWithSetup(t, workspace, nil)
+}
+
+func newSaveWireWithSetup(t *testing.T, workspace string, setup func(*Server)) *saveWire {
+	t.Helper()
 	serverIn, clientIn := io.Pipe()
 	clientOut, serverOut := io.Pipe()
 	server := NewServer(serverIn, serverOut)
+	if setup != nil {
+		setup(server)
+	}
 	if workspace != "" {
 		server.handler.idx.SetWorkspaceFolders([]indexer.WorkspaceFolder{{
 			URI: wireFileURI(workspace), Name: "save-wire",
