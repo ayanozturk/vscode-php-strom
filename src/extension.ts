@@ -152,16 +152,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         });
       }
     }),
-
-    vscode.workspace.onDidSaveTextDocument((document) => {
-      if (document.languageId !== 'php' || document.uri.scheme !== 'file') {
-        return;
-      }
-
-      const uri = document.uri.toString();
-      pendingAnalysisUris.set(uri, (pendingAnalysisUris.get(uri) ?? 0) + 1);
-      showAnalysisStatus(`$(sync~spin) PHP Strom: Analysing ${path.basename(document.fileName)}`, `PHP Strom is analysing ${document.fileName}`);
-    }),
   );
 }
 
@@ -206,14 +196,25 @@ async function startClient(context: vscode.ExtensionContext, clearCache = false)
         const items = await next(document, position, context_, token);
         return items;
       },
+      didSave: async (document, next) => {
+        // Count the saves this language client actually forwards, not unrelated
+        // editor saves. Only the matching server acknowledgement completes one.
+        const session = client;
+        const uri = document.uri.toString();
+        pendingAnalysisUris.set(uri, (pendingAnalysisUris.get(uri) ?? 0) + 1);
+        showAnalysisStatus(`$(sync~spin) PHP Strom: Analysing ${path.basename(document.fileName)}`, `PHP Strom is analysing ${document.fileName}`);
+        try {
+          await next(document);
+        } catch (error) {
+          if (client === session) {
+            finishAnalysis(uri, '$(warning) PHP Strom: Save could not be sent', 'PHP Strom could not send the saved file for analysis');
+          }
+          throw error;
+        }
+      },
       handleDiagnostics: (uri, diagnostics, next) => {
         next(uri, diagnostics);
         diagnosticsTreeProvider.updateDiagnostics(uri, diagnostics);
-
-        const text = diagnostics.length > 0
-          ? `$(warning) PHP Strom: ${diagnostics.length.toLocaleString()} diagnostics updated`
-          : '$(check) PHP Strom: Analysis updated';
-        finishAnalysis(uri.toString(), text, 'PHP Strom finished publishing diagnostics for the saved file');
       },
     },
   };
@@ -282,8 +283,8 @@ async function startClient(context: vscode.ExtensionContext, clearCache = false)
     (params: { uri: string; published: boolean }) => {
       finishAnalysis(
         params.uri,
-        '$(check) PHP Strom: Analysis updated',
-        'PHP Strom finished analysing the saved file',
+        params.published ? '$(check) PHP Strom: Analysis updated' : '$(check) PHP Strom: Save analysis finished',
+        'PHP Strom finished processing the saved file',
       );
     },
   );
