@@ -594,6 +594,14 @@ func (wi *WorkspaceIndexer) SemanticTrace() SemanticTraceSnapshot {
 	}
 }
 
+// ExportedSemanticRevision advances when project-wide exported symbols change.
+// Body-only edits do not invalidate a background analysis of another file.
+func (wi *WorkspaceIndexer) ExportedSemanticRevision() uint64 {
+	wi.mu.RLock()
+	defer wi.mu.RUnlock()
+	return wi.semanticRevision
+}
+
 // ProjectIndexForFile returns a project index suitable for analysing the given
 // source. If the workspace index already has the same content, it reuses the
 // cached project index; otherwise it overlays the current file without mutating

@@ -15,15 +15,17 @@ func blockedSaveWire(t *testing.T, blockedURI string) (*saveWire, <-chan struct{
 	t.Helper()
 	started := make(chan struct{})
 	release := make(chan struct{})
-	var once sync.Once
+	var once, holdOnce sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 	client := newSaveWireWithSetup(t, "", func(s *Server) {
 		s.handler.idx.IndexDocument("file:///save-wire/Other.php", "<?php\nclass Other {}")
 		s.analyseSave = func(work *saveDiagnosticsWork) ([]lsp.Diagnostic, func(bool)) {
 			if work.document.URI == blockedURI {
-				close(started)
-				<-release
+				holdOnce.Do(func() {
+					close(started)
+					<-release
+				})
 			}
 			return work.provider.AnalyseForSave(work.document.URI, work.document.Text)
 		}

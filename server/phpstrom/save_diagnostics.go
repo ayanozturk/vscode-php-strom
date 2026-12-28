@@ -64,13 +64,19 @@ func (h *Handler) saveDocument(doc Document, started time.Time) {
 func (h *Handler) runSavedDiagnostics(work *saveDiagnosticsWork) {
 	doc := work.document
 	started := time.Now()
-	h.srv.dispatchMu.Lock()
-	current := h.isCurrentSave(work)
-	h.srv.dispatchMu.Unlock()
 
-	var diagnostics []lsp.Diagnostic
-	var commit func(bool)
-	if current {
+	for attempt := 0; ; attempt++ {
+		h.srv.dispatchMu.Lock()
+		if !h.isCurrentSave(work) {
+			h.completeSavedDiagnostics(work, started, nil, nil, false)
+			h.srv.dispatchMu.Unlock()
+			return
+		}
+		revision := h.idx.ExportedSemanticRevision()
+		h.srv.dispatchMu.Unlock()
+
+		var diagnostics []lsp.Diagnostic
+		var commit func(bool)
 		h.runDocumentAnalysis(func() {
 			if h.srv.analyseSave != nil {
 				diagnostics, commit = h.srv.analyseSave(work)
@@ -78,11 +84,29 @@ func (h *Handler) runSavedDiagnostics(work *saveDiagnosticsWork) {
 				diagnostics, commit = work.provider.AnalyseForSave(doc.URI, doc.Text)
 			}
 		})
-	}
 
-	h.srv.dispatchMu.Lock()
-	defer h.srv.dispatchMu.Unlock()
-	published := current && h.isCurrentSave(work)
+		h.srv.dispatchMu.Lock()
+		current := h.isCurrentSave(work)
+		projectChanged := current && revision != h.idx.ExportedSemanticRevision()
+		if projectChanged && attempt == 0 {
+			// A different file can be saved and indexed while this
+			// analysis runs. Retry once without holding dispatch; do
+			// not let continuous workspace edits stall the save queue.
+			if commit != nil {
+				commit(false)
+			}
+			h.srv.dispatchMu.Unlock()
+			continue
+		}
+		h.completeSavedDiagnostics(work, started, diagnostics, commit, current && !projectChanged)
+		h.srv.dispatchMu.Unlock()
+		return
+	}
+}
+
+// completeSavedDiagnostics runs with dispatchMu held.
+func (h *Handler) completeSavedDiagnostics(work *saveDiagnosticsWork, started time.Time, diagnostics []lsp.Diagnostic, commit func(bool), published bool) {
+	doc := work.document
 	if h.pendingSaveDiagnostics[doc.URI] == work {
 		delete(h.pendingSaveDiagnostics, doc.URI)
 	}
