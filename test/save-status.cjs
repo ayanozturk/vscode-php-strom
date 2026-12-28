@@ -9,6 +9,7 @@ const extensionCode = readFileSync(path.join(__dirname, '../out/extension.js'), 
 const a = phpDocument('a.php');
 const b = phpDocument('b.php');
 const unsupported = phpDocument('template.phtml');
+const State = { Stopped: 1, Running: 2, Starting: 3 };
 
 function phpDocument(name) {
   return {
@@ -56,17 +57,27 @@ async function activate() {
     constructor(_id, _name, _server, options) {
       this.middleware = options.middleware;
       this.handlers = new Map();
+      this.state = State.Stopped;
       languageClient = this;
     }
     onNotification(name, callback) { this.handlers.set(name, callback); }
-    async start() {}
-    async stop() {}
+    onDidChangeState(callback) { this.onState = callback; return disposable(); }
+    setState(newState) {
+      const oldState = this.state;
+      this.state = newState;
+      if (oldState !== newState) this.onState?.({ oldState, newState });
+    }
+    async start() {
+      this.setState(State.Starting);
+      this.setState(State.Running);
+    }
+    async stop() { this.setState(State.Stopped); }
     sendNotification() {}
   }
   const modules = {
     path, os, vscode,
     'fs/promises': { access: async () => {}, constants: { X_OK: 1 } },
-    'vscode-languageclient/node': { LanguageClient },
+    'vscode-languageclient/node': { LanguageClient, State },
     './client/mcp.js': { registerTusk() {} },
     './client/diagnosticsView.js': {
       openDiagnosticNode() {},
@@ -105,10 +116,11 @@ async function activate() {
   await exports.activate({ subscriptions: [], asAbsolutePath: file => file,
     extensionPath: '/extension', globalStorageUri: { fsPath: '/storage' } });
   return {
-    async save(document, { delivered = true, fail = false } = {}) {
+    async save(document, { delivered = true, fail = false, wait } = {}) {
       rawSave?.(document);
       if (!delivered) return;
       const next = async value => {
+        await wait;
         if (fail) throw new Error('synthetic send failure');
         sends.push(value.uri.toString());
       };
@@ -120,8 +132,15 @@ async function activate() {
       languageClient.middleware.handleDiagnostics(document.uri, values, () => { passed = true; });
       assert.ok(passed, 'diagnostics still reach the language client');
     },
-    ack(document, published) {
-      languageClient.handlers.get('phpstrom/saveAnalysisFinished')({ uri: document.uri.toString(), published });
+    ack(document, published, session = languageClient) {
+      session.handlers.get('phpstrom/saveAnalysisFinished')({ uri: document.uri.toString(), published });
+    },
+    session: () => languageClient,
+    async reconnect() {
+      // vscode-languageclient 9.0.1 maps an unexpected close to Stopped
+      // before restarting the transport on the same LanguageClient object.
+      languageClient.setState(State.Stopped);
+      await languageClient.start();
     },
     item: items[1],
     diagnostics, sends, timers,
@@ -188,6 +207,42 @@ test('a restart resets pending saves and hide timers', async t => {
   assert.equal(s.item.visible, false);
   await s.save(a);
   s.publish(a);
+  s.ack(a, true);
+  assert.ok(settled(s));
+});
+
+test('automatic reconnect clears lost acknowledgements and stale send errors on the same client', async t => {
+  const s = await activate();
+  t.after(s.deactivate);
+  const session = s.session();
+  await s.save(a);
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const failed = assert.rejects(s.save(b, { wait, fail: true }), /synthetic send failure/);
+  assert.ok(busy(s));
+
+  await s.reconnect();
+  assert.equal(s.session(), session, 'automatic reconnect reuses the client object');
+  assert.equal(s.item.visible, false, 'a dead transport cannot finish its outstanding saves');
+
+  await s.save(b);
+  release();
+  await failed;
+  assert.ok(busy(s), 'a rejected send from the closed transport must not finish the new save');
+  s.ack(b, true);
+  assert.ok(settled(s), 'new saves must settle without an acknowledgement from the old server');
+});
+
+test('an acknowledgement from a manually replaced client cannot finish a new save', async t => {
+  const s = await activate();
+  t.after(s.deactivate);
+  const session = s.session();
+  await s.save(a);
+  await s.restart();
+  assert.notEqual(s.session(), session);
+  await s.save(a);
+  s.ack(a, true, session);
+  assert.ok(busy(s));
   s.ack(a, true);
   assert.ok(settled(s));
 });

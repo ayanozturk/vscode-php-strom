@@ -7,6 +7,7 @@ import {
   LanguageClient,
   LanguageClientOptions,
   ServerOptions,
+  State,
 } from 'vscode-languageclient/node';
 import {
   openDiagnosticNode,
@@ -28,6 +29,7 @@ let indexingHideTimer: NodeJS.Timeout | undefined;
 let analysisStatusItem: vscode.StatusBarItem;
 let analysisHideTimer: NodeJS.Timeout | undefined;
 const pendingAnalysisUris = new Map<string, number>();
+let saveAnalysisGeneration = 0;
 let diagnosticsTreeProvider: ProjectDiagnosticsTreeProvider;
 
 type PhpExtensionConflict = {
@@ -199,14 +201,14 @@ async function startClient(context: vscode.ExtensionContext, clearCache = false)
       didSave: async (document, next) => {
         // Count the saves this language client actually forwards, not unrelated
         // editor saves. Only the matching server acknowledgement completes one.
-        const session = client;
+        const generation = saveAnalysisGeneration;
         const uri = document.uri.toString();
         pendingAnalysisUris.set(uri, (pendingAnalysisUris.get(uri) ?? 0) + 1);
         showAnalysisStatus(`$(sync~spin) PHP Strom: Analysing ${path.basename(document.fileName)}`, `PHP Strom is analysing ${document.fileName}`);
         try {
           await next(document);
         } catch (error) {
-          if (client === session) {
+          if (saveAnalysisGeneration === generation) {
             finishAnalysis(uri, '$(warning) PHP Strom: Save could not be sent', 'PHP Strom could not send the saved file for analysis');
           }
           throw error;
@@ -219,12 +221,20 @@ async function startClient(context: vscode.ExtensionContext, clearCache = false)
     },
   };
 
-  client = new LanguageClient(
+  const activeClient = new LanguageClient(
     'phpstrom',
     'PHP Strom',
     serverOptions,
     clientOptions,
   );
+  client = activeClient;
+  activeClient.onDidChangeState(({ oldState, newState }) => {
+    // A crash can restart the transport on the same client object. The
+    // old server cannot acknowledge its pending saves after disconnect.
+    if (client === activeClient && oldState === State.Running && newState !== State.Running) {
+      resetSaveAnalysisStatus();
+    }
+  });
 
   // Indexing progress
   client.onNotification('phpstrom/indexingStarted', () => {
@@ -281,6 +291,7 @@ async function startClient(context: vscode.ExtensionContext, clearCache = false)
   client.onNotification(
     'phpstrom/saveAnalysisFinished',
     (params: { uri: string; published: boolean }) => {
+      if (client !== activeClient) return;
       finishAnalysis(
         params.uri,
         params.published ? '$(check) PHP Strom: Analysis updated' : '$(check) PHP Strom: Save analysis finished',
@@ -321,7 +332,7 @@ async function startClient(context: vscode.ExtensionContext, clearCache = false)
     },
   );
 
-  await client.start();
+  await activeClient.start();
 }
 
 function clearIndexingHideTimer(): void {
@@ -371,6 +382,13 @@ function finishAnalysis(uri: string, text: string, tooltip: string): void {
   showAnalysisStatus(text, tooltip, 2500);
 }
 
+function resetSaveAnalysisStatus(): void {
+  saveAnalysisGeneration++;
+  pendingAnalysisUris.clear();
+  clearAnalysisHideTimer();
+  analysisStatusItem.hide();
+}
+
 async function stopClient(): Promise<void> {
   if (client) {
     await client.stop();
@@ -378,10 +396,8 @@ async function stopClient(): Promise<void> {
   }
   diagnosticsTreeProvider.clear();
   clearIndexingHideTimer();
-  clearAnalysisHideTimer();
-  pendingAnalysisUris.clear();
   indexingStatusItem.hide();
-  analysisStatusItem.hide();
+  resetSaveAnalysisStatus();
 }
 
 async function resolveServerBinary(context: vscode.ExtensionContext): Promise<string> {
