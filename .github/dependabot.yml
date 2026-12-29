@@ -1,0 +1,40 @@
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    groups:
+      npm-non-major:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "gomod"
+    directory: "/server"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    groups:
+      server-go-non-major:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+        exclude-patterns: ["github.com/ayanozturk/tusk"]
+  - package-ecosystem: "gomod"
+    directory: "/mcp"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    groups:
+      mcp-go-non-major:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+        exclude-patterns: ["github.com/ayanozturk/tusk"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    groups:
+      actions-non-major:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
