@@ -47,7 +47,10 @@ func readServiceFlowWireDiagnostics(t *testing.T, output *bytes.Buffer, uri stri
 		if err != nil {
 			t.Fatal(err)
 		}
-		var frame lsp.NotificationMessage
+		var frame struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			t.Fatal(err)
 		}
