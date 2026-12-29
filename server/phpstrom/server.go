@@ -26,7 +26,7 @@ type Server struct {
 
 	// dispatchMu orders diagnostic publications against document lifecycle input.
 	dispatchMu      sync.Mutex
-	saveDiagnostics chan *saveDiagnosticsWork
+	saveDiagnostics *saveDiagnosticsQueue
 	analyseSave     func(*saveDiagnosticsWork) ([]lsp.Diagnostic, func(bool))
 }
 

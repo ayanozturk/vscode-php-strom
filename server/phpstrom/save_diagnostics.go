@@ -16,20 +16,69 @@ type saveDiagnosticsWork struct {
 	revision uint64
 }
 
+// Membership and ordering are guarded by dispatchMu. Only the worker removes
+// the front snapshot; dispatch may replace an older queued save for the same
+// URI. In-flight work is never mutated.
+type saveDiagnosticsQueue struct {
+	pending []*saveDiagnosticsWork
+	wake    chan struct{}
+}
+
+func (q *saveDiagnosticsQueue) remove(i int) *saveDiagnosticsWork {
+	work := q.pending[i]
+	copy(q.pending[i:], q.pending[i+1:])
+	last := len(q.pending) - 1
+	q.pending[last] = nil
+	q.pending = q.pending[:last]
+	return work
+}
+
+func (q *saveDiagnosticsQueue) enqueue(work *saveDiagnosticsWork) (replaced *saveDiagnosticsWork, accepted bool) {
+	for i, queued := range q.pending {
+		if queued.document.URI == work.document.URI {
+			replaced = q.remove(i)
+			break
+		}
+	}
+	if len(q.pending) == saveDiagnosticsQueueSize {
+		return nil, false
+	}
+	// Append, rather than replacing in place, to preserve order relative to
+	// other queued files. A repeated save cannot crowd out distinct files.
+	q.pending = append(q.pending, work)
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	return replaced, true
+}
+
 // startSaveDiagnostics owns a single worker for the lifetime of the transport.
 // EOF drains the finite queue so each accepted save gets its completion.
 func (s *Server) startSaveDiagnostics() func() {
-	queue := make(chan *saveDiagnosticsWork, saveDiagnosticsQueueSize)
+	queue := &saveDiagnosticsQueue{
+		pending: make([]*saveDiagnosticsWork, 0, saveDiagnosticsQueueSize),
+		wake:    make(chan struct{}, 1),
+	}
 	s.saveDiagnostics = queue
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for work := range queue {
-			s.handler.runSavedDiagnostics(work)
+		for range queue.wake {
+			for {
+				s.dispatchMu.Lock()
+				if len(queue.pending) == 0 {
+					s.dispatchMu.Unlock()
+					break
+				}
+				work := queue.remove(0)
+				s.dispatchMu.Unlock()
+				s.handler.runSavedDiagnostics(work)
+			}
 		}
 	}()
 	return func() {
-		close(queue)
+		close(queue.wake)
 		<-done
 		s.saveDiagnostics = nil
 	}
@@ -39,20 +88,22 @@ func (h *Handler) saveDocument(doc Document, started time.Time) {
 	// Workspace navigation must see the new disk snapshot before the next
 	// request. Leave index writes in dispatch order; only analysis moves.
 	h.runDocumentAnalysis(func() { h.indexDocument(doc.URI, doc.Text) })
-	if h.srv.saveDiagnostics != nil {
+	if queue := h.srv.saveDiagnostics; queue != nil {
 		h.runtimeMu.RLock()
 		provider := h.prov.Diagnostics
 		h.runtimeMu.RUnlock()
 		work := &saveDiagnosticsWork{document: doc, provider: provider, started: started, revision: h.saveDiagnosticsRevision}
-		h.pendingSaveDiagnostics[doc.URI] = work
-		select {
-		case h.srv.saveDiagnostics <- work:
+		replaced, accepted := queue.enqueue(work)
+		if accepted {
+			h.pendingSaveDiagnostics[doc.URI] = work
+			if replaced != nil {
+				h.completeSavedDiagnostics(replaced, time.Now(), nil, nil, false)
+			}
 			return
-		default:
-			// Under burst load, backpressure instead of retaining an
-			// unbounded set of saved texts or silently dropping diagnostics.
-			delete(h.pendingSaveDiagnostics, doc.URI)
 		}
+		// Under distinct-file burst load, backpressure instead of retaining
+		// an unbounded set of saved texts or silently dropping diagnostics.
+		delete(h.pendingSaveDiagnostics, doc.URI)
 	}
 	published := false
 	h.runDocumentAnalysis(func() {

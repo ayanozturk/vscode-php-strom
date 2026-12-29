@@ -191,3 +191,80 @@ func TestSaveWireBackpressurePreservesEveryCompletion(t *testing.T) {
 		t.Fatalf("EOF did not drain every accepted save: %d pubs, %d completions", len(publications), len(completed))
 	}
 }
+
+func TestSaveWireCoalescesRepeatedQueuedSnapshots(t *testing.T) {
+	const held = "file:///save-wire/Held.php"
+	const repeated = "file:///save-wire/Repeated.php"
+	const separate = "file:///save-wire/Separate.php"
+	const foreground = "file:///save-wire/Other.php"
+	const staleSaves = 2 * saveDiagnosticsQueueSize
+
+	client, started, unblock := blockedSaveWire(t, held)
+	client.open(held, "<?php\nclass Held {}")
+	client.open(repeated, "<?php\nfunction broken( {\n")
+	client.open(separate, "<?php\nclass Separate {}")
+	client.open(foreground, "<?php\nclass Other {}")
+	client.send(0, "textDocument/didSave", wireDocument(held))
+	waitForSaveWorker(t, started)
+
+	client.send(0, "textDocument/didSave", wireDocument(repeated))
+	client.send(0, "textDocument/didSave", wireDocument(separate))
+	for i := 1; i < staleSaves; i++ {
+		client.send(0, "textDocument/didSave", wireDocument(repeated))
+	}
+	client.send(0, "textDocument/didChange", lsp.DidChangeTextDocumentParams{
+		TextDocument:   lsp.VersionedTextDocumentIdentifier{URI: repeated, Version: 2},
+		ContentChanges: []lsp.TextDocumentContentChangeEvent{{Text: "<?php\nclass Latest {}"}},
+	})
+	client.send(0, "textDocument/didSave", wireDocument(repeated))
+	client.send(1, "textDocument/documentSymbol", wireDocument(foreground))
+
+	dropped := 0
+	for {
+		frame := client.next()
+		if frame.ID == 1 {
+			symbols := wireDecode[[]lsp.DocumentSymbol](t, frame.Result)
+			if len(symbols) != 1 || symbols[0].Name != "Other" {
+				t.Fatalf("unexpected foreground response: %+v", symbols)
+			}
+			break
+		}
+		if frame.Method != "phpstrom/saveAnalysisFinished" {
+			t.Fatalf("a superseded save ran synchronously during the burst: %+v", frame)
+		}
+		ack := wireDecode[saveAnalysisFinishedParams](t, frame.Params)
+		if ack.URI != repeated || ack.Published {
+			t.Fatalf("unexpected early acknowledgement: %+v", ack)
+		}
+		dropped++
+	}
+	if dropped != staleSaves {
+		t.Fatalf("got %d superseded acknowledgements, want %d", dropped, staleSaves)
+	}
+
+	unblock()
+	published, completed := map[string]bool{}, map[string]bool{}
+	var order []string
+	for _, frame := range client.finish() {
+		switch frame.Method {
+		case "textDocument/publishDiagnostics":
+			result := wireDecode[lsp.PublishDiagnosticsParams](t, frame.Params)
+			if published[result.URI] || len(result.Diagnostics) != 0 {
+				t.Fatalf("unexpected duplicate or stale publication: %+v", result)
+			}
+			published[result.URI] = true
+			order = append(order, result.URI)
+		case "phpstrom/saveAnalysisFinished":
+			ack := wireDecode[saveAnalysisFinishedParams](t, frame.Params)
+			if completed[ack.URI] || !ack.Published || !published[ack.URI] {
+				t.Fatalf("unexpected completion: %+v", ack)
+			}
+			completed[ack.URI] = true
+		default:
+			t.Fatalf("unexpected frame: %+v", frame)
+		}
+	}
+	if len(order) != 3 || order[0] != held || order[1] != separate || order[2] != repeated || len(completed) != 3 {
+		t.Fatalf("expected three FIFO publications and matching acknowledgements, got %v and %v", order, completed)
+	}
+}

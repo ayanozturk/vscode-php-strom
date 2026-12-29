@@ -194,6 +194,15 @@ func TestSaveWireDependencyRefreshIsBounded(t *testing.T) {
 		})
 		client.send(0, "textDocument/didSave", wireDocument(dependency))
 		client.send(i+1, "workspace/symbol", lsp.WorkspaceSymbolParams{Query: name})
+		if i == 1 {
+			// The first dependency snapshot was still queued. Its replacement
+			// acknowledges it immediately, without waiting for consumer retry.
+			frame := client.next()
+			ack := wireDecode[saveAnalysisFinishedParams](t, frame.Params)
+			if frame.Method != "phpstrom/saveAnalysisFinished" || ack.URI != dependency || ack.Published {
+				t.Fatalf("expected one superseded dependency acknowledgement: %+v", frame)
+			}
+		}
 		msg := client.next()
 		if msg.ID != i+1 {
 			t.Fatalf("dependency change did not reach foreground: %+v", msg)
@@ -205,7 +214,7 @@ func TestSaveWireDependencyRefreshIsBounded(t *testing.T) {
 		unblock(i)
 	}
 
-	consumerAcks, dependencyAcks, dependencyPubs := 0, 0, 0
+	consumerAcks, dependencyAcks, dependencyPubs := 0, 1, 0
 	for _, msg := range client.finish() {
 		switch msg.Method {
 		case "textDocument/publishDiagnostics":
