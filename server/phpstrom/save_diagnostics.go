@@ -33,13 +33,17 @@ func (q *saveDiagnosticsQueue) remove(i int) *saveDiagnosticsWork {
 	return work
 }
 
-func (q *saveDiagnosticsQueue) enqueue(work *saveDiagnosticsWork) (replaced *saveDiagnosticsWork, accepted bool) {
+func (q *saveDiagnosticsQueue) removeURI(uri string) *saveDiagnosticsWork {
 	for i, queued := range q.pending {
-		if queued.document.URI == work.document.URI {
-			replaced = q.remove(i)
-			break
+		if queued.document.URI == uri {
+			return q.remove(i)
 		}
 	}
+	return nil
+}
+
+func (q *saveDiagnosticsQueue) enqueue(work *saveDiagnosticsWork) (replaced *saveDiagnosticsWork, accepted bool) {
+	replaced = q.removeURI(work.document.URI)
 	if len(q.pending) == saveDiagnosticsQueueSize {
 		return nil, false
 	}
@@ -81,6 +85,21 @@ func (s *Server) startSaveDiagnostics() func() {
 		close(queue.wake)
 		<-done
 		s.saveDiagnostics = nil
+	}
+}
+
+// invalidateSavedDiagnostics runs in dispatch order. Discard obsolete queued
+// work now so it cannot force a later, unrelated save into synchronous
+// backpressure. In-flight work remains immutable and acknowledges itself.
+func (h *Handler) invalidateSavedDiagnostics(uri string) {
+	if h.pendingSaveDiagnostics[uri] == nil {
+		return
+	}
+	delete(h.pendingSaveDiagnostics, uri)
+	if queue := h.srv.saveDiagnostics; queue != nil {
+		if work := queue.removeURI(uri); work != nil {
+			h.completeSavedDiagnostics(work, time.Now(), nil, nil, false)
+		}
 	}
 }
 

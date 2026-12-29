@@ -293,7 +293,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 			log.Printf("didOpen: %v", err)
 			return
 		}
-		delete(h.pendingSaveDiagnostics, p.TextDocument.URI)
+		h.invalidateSavedDiagnostics(p.TextDocument.URI)
 		doc := h.documents.Open(p.TextDocument)
 		if h.cfg.Diagnostics.Run == "onType" {
 			h.scheduleDocumentAnalysis(doc.URI, doc.Version, 0)
@@ -307,7 +307,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 			log.Printf("didChange: %v", err)
 			return
 		}
-		delete(h.pendingSaveDiagnostics, p.TextDocument.URI)
+		h.invalidateSavedDiagnostics(p.TextDocument.URI)
 		doc := h.documents.Change(p.TextDocument.URI, p.TextDocument.Version, p.ContentChanges)
 		if h.cfg.Diagnostics.Run == "onType" {
 			h.scheduleDocumentAnalysis(doc.URI, doc.Version, onTypeAnalysisDelay)
@@ -334,7 +334,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return
 		}
-		delete(h.pendingSaveDiagnostics, p.TextDocument.URI)
+		h.invalidateSavedDiagnostics(p.TextDocument.URI)
 		_, wasOpen := h.documents.Get(p.TextDocument.URI)
 		h.documents.Close(p.TextDocument.URI)
 		h.cancelDocumentAnalysis(p.TextDocument.URI)

@@ -268,3 +268,95 @@ func TestSaveWireCoalescesRepeatedQueuedSnapshots(t *testing.T) {
 		t.Fatalf("expected three FIFO publications and matching acknowledgements, got %v and %v", order, completed)
 	}
 }
+
+// Invalidated saves must release queue capacity without waiting for unrelated
+// in-flight analysis, or the next live save falls back to blocking dispatch.
+func TestSaveWireInvalidatedSnapshotsFreeQueueCapacity(t *testing.T) {
+	const held = "file:///save-wire/Held.php"
+	const live = "file:///save-wire/Live.php"
+	const foreground = "file:///save-wire/Other.php"
+	client, started, unblock := blockedSaveWire(t, held)
+	client.open(held, "<?php\nclass Held {}")
+	client.open(live, "<?php\nclass Live {}")
+	client.open(foreground, "<?php\nclass Other {}")
+	client.send(0, "textDocument/didSave", wireDocument(held))
+	waitForSaveWorker(t, started)
+
+	stale := map[string]bool{}
+	for i := 0; i < saveDiagnosticsQueueSize; i++ {
+		uri := fmt.Sprintf("file:///save-wire/Stale%d.php", i)
+		stale[uri] = false
+		client.open(uri, "<?php\nfunction broken( {\n")
+		client.send(0, "textDocument/didSave", wireDocument(uri))
+	}
+	closes := map[string]bool{}
+	for i := 0; i < saveDiagnosticsQueueSize; i++ {
+		uri := fmt.Sprintf("file:///save-wire/Stale%d.php", i)
+		if i%2 == 0 {
+			closes[uri] = false
+			client.send(0, "textDocument/didClose", wireDocument(uri))
+		} else {
+			client.send(0, "textDocument/didChange", lsp.DidChangeTextDocumentParams{
+				TextDocument:   lsp.VersionedTextDocumentIdentifier{URI: uri, Version: 2},
+				ContentChanges: []lsp.TextDocumentContentChangeEvent{{Text: "<?php\nclass Edited {}"}},
+			})
+		}
+	}
+	client.send(0, "textDocument/didSave", wireDocument(live))
+	client.send(1, "textDocument/documentSymbol", wireDocument(foreground))
+
+	for {
+		msg := client.next()
+		if msg.ID == 1 {
+			symbols := wireDecode[[]lsp.DocumentSymbol](t, msg.Result)
+			if len(symbols) != 1 || symbols[0].Name != "Other" {
+				t.Fatalf("unexpected foreground response: %+v", symbols)
+			}
+			break
+		}
+		switch msg.Method {
+		case "textDocument/publishDiagnostics":
+			result := wireDecode[lsp.PublishDiagnosticsParams](t, msg.Params)
+			seen, wasClosed := closes[result.URI]
+			if !wasClosed || seen || result.Diagnostics == nil || len(result.Diagnostics) != 0 {
+				t.Fatalf("save analysis ran synchronously or published stale diagnostics: %+v", result)
+			}
+			closes[result.URI] = true
+		case "phpstrom/saveAnalysisFinished":
+			ack := wireDecode[saveAnalysisFinishedParams](t, msg.Params)
+			seen, wasStale := stale[ack.URI]
+			if !wasStale || seen || ack.Published {
+				t.Fatalf("unexpected completion before the held worker resumed: %+v", ack)
+			}
+			stale[ack.URI] = true
+		default:
+			t.Fatalf("unexpected frame before foreground response: %+v", msg)
+		}
+	}
+	for uri, seen := range stale {
+		if !seen {
+			t.Fatalf("invalidated save was not acknowledged promptly: %s", uri)
+		}
+	}
+	for uri, seen := range closes {
+		if !seen {
+			t.Fatalf("close did not clear diagnostics: %s", uri)
+		}
+	}
+
+	unblock()
+	remaining := client.finish()
+	if len(remaining) != 4 {
+		t.Fatalf("expected two live publications and completions, got %+v", remaining)
+	}
+	for i, uri := range []string{held, live} {
+		pub, done := remaining[2*i], remaining[2*i+1]
+		if pub.Method != "textDocument/publishDiagnostics" || wireDecode[lsp.PublishDiagnosticsParams](t, pub.Params).URI != uri {
+			t.Fatalf("unexpected FIFO publication for %s: %+v", uri, pub)
+		}
+		ack := wireDecode[saveAnalysisFinishedParams](t, done.Params)
+		if done.Method != "phpstrom/saveAnalysisFinished" || ack.URI != uri || !ack.Published {
+			t.Fatalf("unexpected live completion for %s: %+v", uri, done)
+		}
+	}
+}
