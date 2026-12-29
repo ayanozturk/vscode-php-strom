@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/ayanozturk/vscode-php-strom/indexer"
@@ -62,6 +61,8 @@ func readServiceFlowWireDiagnostics(t *testing.T, output *bytes.Buffer, uri stri
 			}
 			diagnostics = params.Diagnostics
 			published++
+		case "phpstrom/indexingStarted", "phpstrom/indexingProgress", "phpstrom/indexingFinished":
+			// Workspace metadata setup emits its own ordinary progress frames.
 		case "phpstrom/saveAnalysisFinished":
 			var params saveAnalysisFinishedParams
 			if err := json.Unmarshal(frame.Params, &params); err != nil || params.URI != uri || !params.Published {
@@ -98,17 +99,18 @@ func TestServiceFlowWirePreflightKeepsNonObjectFindings(t *testing.T) {
 	for _, tc := range []struct {
 		name, source string
 		line         uint32
+		message      string
 	}{
-		{"unassigned parameter", "<?php\nfunction consume(int $value): void {\n    $value->missing();\n}\n", 2},
-		{"different assigned variable", "<?php\nfunction consume(int $value): void {\n    $other = 1;\n    $value->missing();\n}\n", 3},
-		{"assigned receiver", "<?php\nfunction consume(int $value): void {\n    $value = 1;\n    $value->missing();\n}\n", 3},
+		{"unassigned parameter", "<?php\nfunction consume(int $value): void {\n    $value->missing();\n}\n", 2, "Cannot call method missing() on int."},
+		{"different assigned variable", "<?php\nfunction consume(int $value): void {\n    $other = 1;\n    $value->missing();\n}\n", 3, "Cannot call method missing() on int."},
+		{"assigned receiver", "<?php\nfunction consume(int $value): void {\n    $value = 1;\n    $value->missing();\n}\n", 3, "Cannot call method missing() on 1."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			diagnostics := runServiceFlowWire(t, uri, tc.source, nil)
 			found := 0
 			for _, d := range diagnostics {
 				if d.Code == "Level2.MethodNonObject" || d.Code == "Level8.MethodNonObject" {
-					if d.Range.Start.Line != tc.line || !strings.Contains(d.Message, "Cannot call method missing() on int") {
+					if d.Range.Start.Line != tc.line || d.Message != tc.message {
 						t.Fatalf("unexpected non-object finding: %+v", d)
 					}
 					found++
