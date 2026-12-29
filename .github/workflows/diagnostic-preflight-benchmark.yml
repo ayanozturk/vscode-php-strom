@@ -1,0 +1,104 @@
+name: Diagnostic preflight before-after experiment
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  preflight-benchmark:
+    if: github.event.pull_request.head.ref == 'perf/diagnostic-service-flow-preflight'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOMAXPROCS: '2'
+      GOTELEMETRY: 'off'
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+          cache: true
+      - name: Verify exact baseline and candidate framing
+        run: |
+          set -euo pipefail
+          baseline=7e8002a118c3a87fd080522809c9a681a476b668
+          echo "Candidate $(git rev-parse HEAD); baseline $baseline"
+          go version
+          git worktree add --detach "$RUNNER_TEMP/flow-before" "$baseline"
+          cp server/phpstrom/server_service_flow_preflight_test.go server/phpstrom/measure_service_flow_test.go "$RUNNER_TEMP/flow-before/server/phpstrom/"
+          (cd "$RUNNER_TEMP/flow-before/server" && go test -p 1 -c -o "$RUNNER_TEMP/flow-before.test" ./phpstrom)
+          (cd server && go test -p 1 -c -o "$RUNNER_TEMP/flow-after.test" ./phpstrom)
+          "$RUNNER_TEMP/flow-before.test" -test.run '^TestServiceFlowWirePreflight' -test.v
+          "$RUNNER_TEMP/flow-after.test" -test.run '^TestServiceFlowWirePreflight' -test.v
+      - name: Paired real Content-Length save requests on a single CPU
+        run: |
+          python3 - <<'PY'
+          import json, os, re, statistics, subprocess
+          cpu=min(os.sched_getaffinity(0))
+          tmp=os.environ["RUNNER_TEMP"]
+          pattern=re.compile(r"FLOW_MEASURE bytes=(\d+) findings=(\d+) ns=(\d+) allocated=(\d+) allocs=(\d+) sha=([a-f0-9]+)")
+          rows=[]
+          for mode in ("dense", "mixed", "clean"):
+              for pair in range(6):
+                  labels=("before","after") if pair%2==0 else ("after","before")
+                  for label in labels:
+                      env={**os.environ,"GOMAXPROCS":"1","STROM_FLOW_MODE":mode}
+                      result=subprocess.check_output(["taskset","-c",str(cpu),f"{tmp}/flow-{label}.test",
+                          "-test.run","^TestMeasureServiceFlowRealWire$","-test.v"],env=env,text=True,timeout=45)
+                      match=pattern.search(result)
+                      if not match: raise RuntimeError(result)
+                      row=dict(zip(("bytes","findings","ns","allocated","allocs","sha"),[*map(int,match.groups()[:5]),match.group(6)]))
+                      rows.append(dict(mode=mode,pair=pair,label=label,**row))
+                      print(json.dumps(rows[-1]),flush=True)
+          for mode in ("dense","mixed","clean"):
+              subset=[r for r in rows if r["mode"]==mode]
+              assert len({(r["bytes"],r["findings"],r["sha"]) for r in subset})==1,subset
+              for metric in ("ns","allocated","allocs"):
+                  before=[next(r[metric] for r in subset if r["pair"]==i and r["label"]=="before") for i in range(6)]
+                  after=[next(r[metric] for r in subset if r["pair"]==i and r["label"]=="after") for i in range(6)]
+                  pct=[(a/b-1)*100 for b,a in zip(before,after)]
+                  print(json.dumps(dict(mode=mode,metric=metric,baseline_median=statistics.median(before),
+                          candidate_median=statistics.median(after),paired_change_median=statistics.median(pct),
+                          paired_change_min=min(pct),paired_change_max=max(pct))),flush=True)
+          PY
+      - name: Independent pinned PHPStan non-object rule control
+        run: |
+          set -euo pipefail
+          php -v
+          curl -fsSL --retry 2 https://github.com/phpstan/phpstan/releases/download/2.4.1/phpstan.phar -o "$RUNNER_TEMP/phpstan.phar"
+          echo "cffaef13a39181cf196706da6540a9a987430306716044860cb04677d5406690  $RUNNER_TEMP/phpstan.phar" | sha256sum -c -
+          php "$RUNNER_TEMP/phpstan.phar" --version
+          cat > "$RUNNER_TEMP/non-object.php" <<'PHP'
+          <?php
+          function consume(int $value): void {
+              $value->missing();
+          }
+          PHP
+          set +e
+          php "$RUNNER_TEMP/phpstan.phar" analyse --level=9 --error-format=json --no-progress "$RUNNER_TEMP/non-object.php" > "$RUNNER_TEMP/phpstan-control.json"
+          status=$?
+          set -e
+          test "$status" -eq 1
+          python3 - <<'PY'
+          import json, os
+          data=json.load(open(os.path.join(os.environ["RUNNER_TEMP"],"phpstan-control.json")))
+          messages=[m for f in data["files"].values() for m in f["messages"]]
+          print(messages)
+          assert [(m["identifier"],m["line"]) for m in messages]==[("method.nonObject",3)],messages
+          PY
+      - name: Full Go tests and vet plus focused race
+        working-directory: server
+        run: |
+          go test -p 1 ./...
+          go vet -p 1 ./...
+          go test -p 1 -race ./providers ./phpstrom -run '^Test(DiagnosticsUsesSymfonyServiceMetadataForContainerGet|DiagnosticsDoesNotAssumeArbitraryGetIsAServiceContainer|ServiceFlow)' -count=5

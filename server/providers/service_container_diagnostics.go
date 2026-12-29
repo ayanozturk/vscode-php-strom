@@ -13,6 +13,11 @@ import (
 var methodNonObjectName = regexp.MustCompile(`^Cannot call method ([A-Za-z_][A-Za-z0-9_]*)\(\) on `)
 
 func filterResolvedServiceMethodDiagnostics(filename string, nodes []ast.Node, ctx *analyse.AnalysisContext, diagnostics []lsp.Diagnostic) []lsp.Diagnostic {
+	if ctx == nil || ctx.Resolver == nil {
+		return diagnostics
+	}
+	var assignmentTargets map[string]struct{}
+	var collectedTargets bool
 	memo := hoverTargetMemo{}
 	filtered := diagnostics[:0]
 	for _, diagnostic := range diagnostics {
@@ -21,18 +26,30 @@ func filterResolvedServiceMethodDiagnostics(filename string, nodes []ast.Node, c
 			filtered = append(filtered, diagnostic)
 			continue
 		}
+		// A non-object method finding can only be suppressed by the
+		// narrow service-flow fallback if its receiver was assigned in
+		// one of the statement lists that fallback examines. Most ordinary
+		// scalar/parameter findings have no such assignment. Collect a
+		// conservative set once instead of walking the whole AST per hit.
+		if !collectedTargets {
+			assignmentTargets = serviceFlowAssignmentTargets(nodes)
+			collectedTargets = true
+			if len(assignmentTargets) == 0 {
+				return diagnostics
+			}
+		}
 		match := methodNonObjectName.FindStringSubmatch(diagnostic.Message)
 		if len(match) != 2 {
 			filtered = append(filtered, diagnostic)
 			continue
 		}
 		variable := methodReceiverVariableAtRange(nodes, diagnostic.Range, match[1])
-		if variable == "" {
+		if _, mayBeAssigned := assignmentTargets[variable]; variable == "" || !mayBeAssigned {
 			filtered = append(filtered, diagnostic)
 			continue
 		}
 		serviceType, ok := resolvedServiceVariableTypeAtLineMemo(nodes, int(diagnostic.Range.Start.Line)+1, variable, ctx, memo)
-		if !ok || ctx == nil || ctx.Resolver == nil {
+		if !ok {
 			filtered = append(filtered, diagnostic)
 			continue
 		}
@@ -46,6 +63,39 @@ func filterResolvedServiceMethodDiagnostics(filename string, nodes []ast.Node, c
 		}
 	}
 	return filtered
+}
+
+// serviceFlowAssignmentTargets returns a conservative superset of receiver names
+// that could be assigned by resolvedServiceVariableTypeThroughStatements. It
+// deliberately ignores RHS types, ordering, reachability and shadowing. The
+// existing flow/resolver checks still decide every candidate's suppression.
+func serviceFlowAssignmentTargets(nodes []ast.Node) map[string]struct{} {
+	var targets map[string]struct{}
+	var walk func([]ast.Node)
+	walk = func(statements []ast.Node) {
+		for _, statement := range statements {
+			if assignment := assignmentFromStatement(statement); assignment != nil {
+				if variable, ok := assignment.Left.(*ast.VariableNode); ok {
+					if targets == nil {
+						targets = make(map[string]struct{})
+					}
+					targets[variable.Name] = struct{}{}
+				}
+			}
+			switch n := statement.(type) {
+			case *ast.NamespaceNode:
+				walk(n.Body)
+			case *ast.ClassNode:
+				walk(n.Methods)
+			case *ast.EnumNode:
+				walk(n.Methods)
+			case *ast.FunctionNode:
+				walk(n.Body)
+			}
+		}
+	}
+	walk(nodes)
+	return targets
 }
 
 func resolvedServiceVariableTypeAtLine(nodes []ast.Node, targetLine int, variableName string, ctx *analyse.AnalysisContext) (string, bool) {
