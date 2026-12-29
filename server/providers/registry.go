@@ -88,8 +88,19 @@ func (r *Registry) SemanticCacheTrace() SemanticCacheTraceSnapshot {
 
 // NewRegistry creates a fully-initialised provider registry.
 func NewRegistry(idx *indexer.WorkspaceIndexer, cfg Config) *Registry {
+	return newRegistry(idx, cfg, &DiagnosticsProvider{idx: idx, cfg: cfg, cache: newSemanticDocumentCache()})
+}
+
+// WithEditorConfig creates a registry for new editor preferences while retaining
+// the existing diagnostics provider and shared semantic cache. Only call it
+// when the workspace and diagnostic configuration are unchanged.
+func (r *Registry) WithEditorConfig(cfg Config) *Registry {
+	return newRegistry(r.idx, cfg, r.Diagnostics)
+}
+
+func newRegistry(idx *indexer.WorkspaceIndexer, cfg Config, diagnostics *DiagnosticsProvider) *Registry {
 	r := &Registry{idx: idx, cfg: cfg}
-	semanticCache := newSemanticDocumentCache()
+	semanticCache := diagnostics.cache
 	r.Completion = &CompletionProvider{idx: idx, cfg: cfg, cache: semanticCache}
 	r.Hover = &HoverProvider{idx: idx, cache: semanticCache}
 	r.Definition = &DefinitionProvider{idx: idx, cache: semanticCache}
@@ -109,7 +120,7 @@ func NewRegistry(idx *indexer.WorkspaceIndexer, cfg Config) *Registry {
 	r.InlayHints = &InlayHintsProvider{idx: idx, cfg: cfg}
 	r.DocumentLinks = &DocumentLinksProvider{}
 	r.TypeHierarchy = &TypeHierarchyProvider{idx: idx}
-	r.Diagnostics = &DiagnosticsProvider{idx: idx, cfg: cfg, cache: semanticCache}
+	r.Diagnostics = diagnostics
 	r.InlineValues = &InlineValuesProvider{}
 	return r
 }

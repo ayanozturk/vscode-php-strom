@@ -369,8 +369,15 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		if beforeStubs != strings.Join(h.cfg.Stubs, "\x00") || beforePHPVersion != phpVersion {
 			h.idx.SetStubs(h.cfg.Stubs, phpVersion)
 		}
-		h.prov = providers.NewRegistry(h.idx, h.cfg.toProviderConfig(folders))
 		diagnosticsChanged := !bytes.Equal(beforeDiagnostics, workspaceDiagnosticsFingerprint(h.cfg))
+		providerConfig := h.cfg.toProviderConfig(folders)
+		if diagnosticsChanged {
+			h.prov = providers.NewRegistry(h.idx, providerConfig)
+		} else {
+			// Keep analysis snapshots and let in-flight saves warm the same
+			// cache when only unrelated editor preferences have changed.
+			h.prov = h.prov.WithEditorConfig(providerConfig)
+		}
 		h.runtimeMu.Unlock()
 		if diagnosticsChanged {
 			h.invalidateSaveDiagnosticsRevision()
