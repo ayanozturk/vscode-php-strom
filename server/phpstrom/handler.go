@@ -373,7 +373,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		diagnosticsChanged := !bytes.Equal(beforeDiagnostics, workspaceDiagnosticsFingerprint(h.cfg))
 		h.runtimeMu.Unlock()
 		if diagnosticsChanged {
-			h.saveDiagnosticsRevision++
+			h.invalidateSaveDiagnosticsRevision()
 			h.requestWorkspaceDiagnostics(false)
 		}
 
@@ -397,7 +397,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 			next = append(next, indexer.WorkspaceFolder{URI: string(folder.URI), Name: folder.Name})
 		}
 		h.idx.SetWorkspaceFolders(next)
-		h.saveDiagnosticsRevision++
+		h.invalidateSaveDiagnosticsRevision()
 		h.runtimeMu.Lock()
 		h.prov = providers.NewRegistry(h.idx, h.cfg.toProviderConfig(next))
 		scanOnStart := h.cfg.Diagnostics.WorkspaceScanOnStart
@@ -440,7 +440,7 @@ func (h *Handler) initialize(raw json.RawMessage) (any, *lsp.ResponseError) {
 		folders[i] = indexer.WorkspaceFolder{URI: f.URI, Name: f.Name}
 	}
 	h.idx.SetWorkspaceFolders(folders)
-	h.saveDiagnosticsRevision++
+	h.invalidateSaveDiagnosticsRevision()
 	h.cfg.ApplyInitOptions(p.InitializationOptions)
 	h.idx.UpdateConfig(h.cfg.toIndexerConfig())
 	phpVersion := h.cfg.resolvePHPVersion(folders)

@@ -103,6 +103,23 @@ func (h *Handler) invalidateSavedDiagnostics(uri string) {
 	}
 }
 
+// invalidateSaveDiagnosticsRevision runs in dispatch order when the diagnostic
+// settings or workspace changes. Queued snapshots all belong to the old
+// revision; let the next live save use their capacity instead of falling back
+// to synchronous diagnostics. In-flight work still completes on its own.
+func (h *Handler) invalidateSaveDiagnosticsRevision() {
+	h.saveDiagnosticsRevision++
+	clear(h.pendingSaveDiagnostics)
+	if queue := h.srv.saveDiagnostics; queue != nil {
+		started := time.Now()
+		for _, work := range queue.pending {
+			h.completeSavedDiagnostics(work, started, nil, nil, false)
+		}
+		clear(queue.pending)
+		queue.pending = queue.pending[:0]
+	}
+}
+
 func (h *Handler) saveDocument(doc Document, started time.Time) {
 	// Workspace navigation must see the new disk snapshot before the next
 	// request. Leave index writes in dispatch order; only analysis moves.

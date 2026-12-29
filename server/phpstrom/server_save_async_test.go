@@ -360,3 +360,93 @@ func TestSaveWireInvalidatedSnapshotsFreeQueueCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveWireDiagnosticSettingsFreeQueueCapacity(t *testing.T) {
+	const held = "file:///save-wire/Held.php"
+	const live = "file:///save-wire/Live.php"
+	const foreground = "file:///save-wire/Other.php"
+	client, started, unblock := blockedSaveWire(t, held)
+	client.open(held, "<?php\nclass Held {}")
+	client.open(foreground, "<?php\nclass Other {}")
+	client.send(0, "textDocument/didSave", wireDocument(held))
+	waitForSaveWorker(t, started)
+
+	stale := make([]string, saveDiagnosticsQueueSize)
+	for i := range stale {
+		stale[i] = fmt.Sprintf("file:///save-wire/OldSettings%d.php", i)
+		client.open(stale[i], fmt.Sprintf("<?php\nclass OldSettings%d {}", i))
+		client.send(0, "textDocument/didSave", wireDocument(stale[i]))
+	}
+	client.send(0, "workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{
+		"format": map[string]any{"tabSize": 2},
+	}})
+	client.send(1, "textDocument/documentSymbol", wireDocument(foreground))
+	if msg := client.next(); msg.ID != 1 {
+		t.Fatalf("format-only change invalidated queued save: %+v", msg)
+	}
+
+	client.send(0, "workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{
+		"diagnostics": map[string]any{"analysis": map[string]any{"level": 3}},
+	}})
+	// Let the independent settings-triggered workspace scan complete first,
+	// without releasing the save worker. The live file is not in that scan.
+	dropped := 0
+	checkEarlyFrame := func(msg saveWireMessage) {
+		t.Helper()
+		if msg.Method != "phpstrom/saveAnalysisFinished" {
+			t.Fatalf("obsolete settings blocked dispatch or published stale diagnostics: %+v", msg)
+		}
+		ack := wireDecode[saveAnalysisFinishedParams](t, msg.Params)
+		if dropped == len(stale) || ack.URI != stale[dropped] || ack.Published {
+			t.Fatalf("unexpected completion before the held worker resumed: %+v", ack)
+		}
+		dropped++
+	}
+	scanFinished := false
+	for !scanFinished {
+		switch msg := client.next(); msg.Method {
+		case "phpstrom/workspaceDiagnosticsStarted", "phpstrom/workspaceDiagnosticsProgress":
+		case "phpstrom/workspaceDiagnosticsFinished":
+			scanFinished = true
+		default:
+			checkEarlyFrame(msg)
+		}
+	}
+
+	client.open(live, "<?php\nfunction liveError(): int { return 'bad'; }")
+	client.send(0, "textDocument/didSave", wireDocument(live))
+	client.send(2, "textDocument/documentSymbol", wireDocument(foreground))
+	for {
+		msg := client.next()
+		if msg.ID == 2 {
+			symbols := wireDecode[[]lsp.DocumentSymbol](t, msg.Result)
+			if len(symbols) != 1 || symbols[0].Name != "Other" {
+				t.Fatalf("unexpected foreground response: %+v", symbols)
+			}
+			break
+		}
+		checkEarlyFrame(msg)
+	}
+	if dropped != len(stale) {
+		t.Fatalf("acknowledged %d obsolete queued saves, want %d", dropped, len(stale))
+	}
+
+	unblock()
+	remaining := client.finish()
+	if len(remaining) != 3 {
+		t.Fatalf("expected one dropped in-flight save, then one live publication and completion: %+v", remaining)
+	}
+	old := wireDecode[saveAnalysisFinishedParams](t, remaining[0].Params)
+	if remaining[0].Method != "phpstrom/saveAnalysisFinished" || old.URI != held || old.Published {
+		t.Fatalf("unexpected completion of in-flight old settings: %+v", old)
+	}
+	result := wireDecode[lsp.PublishDiagnosticsParams](t, remaining[1].Params)
+	if remaining[1].Method != "textDocument/publishDiagnostics" || result.URI != live ||
+		len(result.Diagnostics) != 1 || result.Diagnostics[0].Code != "A.RETURN.TYPE" {
+		t.Fatalf("expected exactly one level-3 return diagnostic: %+v", result)
+	}
+	ack := wireDecode[saveAnalysisFinishedParams](t, remaining[2].Params)
+	if remaining[2].Method != "phpstrom/saveAnalysisFinished" || ack.URI != live || !ack.Published {
+		t.Fatalf("unexpected completion under new settings: %+v", ack)
+	}
+}
