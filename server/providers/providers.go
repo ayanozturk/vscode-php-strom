@@ -7,7 +7,6 @@ package providers
 import (
 	"errors"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/ayanozturk/tusk/analyse"
@@ -210,7 +209,8 @@ type ReferencesProvider struct{ idx *indexer.WorkspaceIndexer }
 
 func (p *ReferencesProvider) Provide(uri, text string, pos lsp.Position, includeDecl bool) []lsp.Location {
 	res := syntax.Parse([]byte(text))
-	offset := positionToByteOffset(text, pos)
+	positions := newSourcePositionMapper(text)
+	offset := positions.byteOffsetFromPosition(pos)
 
 	var hits []analyse.NameUse
 	if p.idx != nil && p.idx.UsageGraph() != nil {
@@ -233,15 +233,21 @@ func (p *ReferencesProvider) Provide(uri, text string, pos lsp.Position, include
 		hits = matchingNameUses(cursor, graph.Uses)
 	}
 
-	seen := map[string]struct{}{}
+	// Deduplicate by URI and starting position without formatting a string
+	// for each hit. Reuse the open buffer's line table for every active-file
+	// span; peer files still use the index's stored UTF-16 coordinates.
+	type locationKey struct {
+		uri   string
+		start lsp.Position
+	}
+	seen := map[locationKey]struct{}{}
 	var out []lsp.Location
 	for _, use := range hits {
 		if !includeDecl && use.Declaration {
 			continue
 		}
-		loc := nameUseToLocation(use, text, uri)
-		key := loc.URI + ":" + strconv.FormatUint(uint64(loc.Range.Start.Line), 10) + ":" +
-			strconv.FormatUint(uint64(loc.Range.Start.Character), 10)
+		loc := nameUseToLocation(use, positions, uri)
+		key := locationKey{uri: loc.URI, start: loc.Range.Start}
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -261,7 +267,7 @@ func matchingNameUses(needle analyse.NameUse, uses []analyse.NameUse) []analyse.
 	return out
 }
 
-func nameUseToLocation(use analyse.NameUse, openText, openURI string) lsp.Location {
+func nameUseToLocation(use analyse.NameUse, positions sourcePositionMapper, openURI string) lsp.Location {
 	uri := use.URI
 	if uri == "" {
 		uri = openURI
@@ -269,9 +275,9 @@ func nameUseToLocation(use analyse.NameUse, openText, openURI string) lsp.Locati
 	start := lsp.Position{Line: uint32(use.StartLine), Character: uint32(use.StartChar)}
 	end := lsp.Position{Line: uint32(use.EndLine), Character: uint32(use.EndChar)}
 	// Prefer exact byte-span → UTF-16 conversion when we have open buffer text.
-	if uri == openURI && use.Span.End > use.Span.Start && openText != "" {
-		start = offsetToPosition(openText, use.Span.Start)
-		end = offsetToPosition(openText, use.Span.End)
+	if uri == openURI && use.Span.End > use.Span.Start && positions.source != "" {
+		start = positions.positionFromByteOffset(use.Span.Start)
+		end = positions.positionFromByteOffset(use.Span.End)
 	}
 	return lsp.Location{
 		URI: uri,
