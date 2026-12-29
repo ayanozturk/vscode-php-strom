@@ -142,3 +142,38 @@ func TestSaveWireEditorConfigLetsInFlightSaveWarmCache(t *testing.T) {
 		t.Fatalf("unexpected extra frames: %+v", extra)
 	}
 }
+
+func TestSaveWireDiscoveryConfigDiscardOldSnapshots(t *testing.T) {
+	const uri = "file:///save-wire/Discovery.php"
+	const text = "<?php\nfunction discovery(int $n): int { return $n; }"
+	cases := []struct {
+		name     string
+		settings map[string]any
+	}{
+		{"associations", map[string]any{"files": map[string]any{"associations": []string{"**/*.phtml"}}}},
+		{"exclude", map[string]any{"files": map[string]any{"exclude": []string{"**/old/**"}}}},
+		{"size", map[string]any{"files": map[string]any{"maxSize": 50_000}}},
+		{"include paths", map[string]any{"environment": map[string]any{"includePaths": []string{"include"}}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var h *Handler
+			c := newSaveWireWithSetup(t, "", func(s *Server) { h = s.handler })
+			c.open(uri, text)
+			c.send(0, "textDocument/didSave", wireDocument(uri))
+			want := saveWireReadDiagnostics(t, c, uri)
+			c.send(0, "workspace/didChangeConfiguration", map[string]any{"settings": tc.settings})
+			c.send(0, "textDocument/didSave", wireDocument(uri))
+			if got := saveWireReadDiagnostics(t, c, uri); !reflect.DeepEqual(got, want) {
+				t.Fatalf("discovery settings unexpectedly changed the open-file diagnostic result: %+v", got)
+			}
+			trace := h.EditorTrace().Cache
+			if trace.ParseMisses != 1 || trace.SemanticMisses != 1 || trace.ParseHits != 0 || trace.SemanticHits != 0 {
+				t.Fatalf("discovery changes must retain existing cache invalidation: %+v", trace)
+			}
+			if extra := c.finish(); len(extra) != 0 {
+				t.Fatalf("unexpected discovery settings change frames: %+v", extra)
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -360,6 +361,8 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		}
 		h.runtimeMu.Lock()
 		beforeDiagnostics := workspaceDiagnosticsFingerprint(h.cfg)
+		beforeFiles := h.cfg.Files
+		beforeIncludePaths := h.cfg.Environment.IncludePaths
 		beforeStubs := strings.Join(h.cfg.Stubs, "\x00")
 		beforePHPVersion := h.cfg.resolvePHPVersion(h.idx.WorkspaceFolders())
 		h.cfg.Update(p.Settings)
@@ -370,8 +373,12 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 			h.idx.SetStubs(h.cfg.Stubs, phpVersion)
 		}
 		diagnosticsChanged := !bytes.Equal(beforeDiagnostics, workspaceDiagnosticsFingerprint(h.cfg))
+		discoveryChanged := beforeFiles.MaxSize != h.cfg.Files.MaxSize ||
+			!slices.Equal(beforeFiles.Associations, h.cfg.Files.Associations) ||
+			!slices.Equal(beforeFiles.Exclude, h.cfg.Files.Exclude) ||
+			!slices.Equal(beforeIncludePaths, h.cfg.Environment.IncludePaths)
 		providerConfig := h.cfg.toProviderConfig(folders)
-		if diagnosticsChanged {
+		if diagnosticsChanged || discoveryChanged {
 			h.prov = providers.NewRegistry(h.idx, providerConfig)
 		} else {
 			// Keep analysis snapshots and let in-flight saves warm the same
