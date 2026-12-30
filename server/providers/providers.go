@@ -327,14 +327,17 @@ type SymbolProvider struct{ idx *indexer.WorkspaceIndexer }
 
 func (p *SymbolProvider) ProvideDocument(uri, text string) []lsp.DocumentSymbol {
 	syms := p.idx.GetIndex().GetByURI(uri)
-	var ds []lsp.DocumentSymbol
-	for _, s := range syms {
-		ds = append(ds, lsp.DocumentSymbol{
+	if len(syms) == 0 {
+		return nil
+	}
+	ds := make([]lsp.DocumentSymbol, len(syms))
+	for i, s := range syms {
+		ds[i] = lsp.DocumentSymbol{
 			Name:           s.Name,
 			Kind:           lsp.SymbolKind(s.Kind),
 			Range:          rangeToLSP(s),
 			SelectionRange: rangeToLSP(s),
-		})
+		}
 	}
 	return ds
 }
