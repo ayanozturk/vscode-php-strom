@@ -1,0 +1,48 @@
+name: Bounded semantic revision comparison
+
+on:
+  push:
+    branches: ['test/semantic-revision-order-dec30']
+
+permissions:
+  contents: read
+
+jobs:
+  exact_comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOMAXPROCS: '2'
+      GOTELEMETRY: 'off'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Verify exact source, unit, vet and targeted race
+        run: |
+          set -euo pipefail
+          base=59bb88612f64c38b6f2901376c98ecffc1f72550
+          test "$(git rev-parse HEAD^)" = "$base"
+          printf '%s\n' server/indexer/indexer.go server/indexer/semantic_revision_order_test.go |
+            diff -u - <(git diff --name-only "$base" HEAD -- server src mcp package.json package-lock.json)
+          cd server
+          go version
+          test -z "$(gofmt -l indexer/indexer.go indexer/semantic_revision_order_test.go)"
+          go test -p 2 ./...
+          go vet -p 2 ./...
+          go test -p 2 -race ./indexer ./phpstrom -run 'Test(DocumentSemanticRevision|.*Semantic|.*Save)' -count 2
+      - name: Build matched exact binaries and same benchmark tests
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/strom-combined" 59bb88612f64c38b6f2901376c98ecffc1f72550
+          cp server/indexer/semantic_revision_order_test.go "$RUNNER_TEMP/strom-combined/server/indexer/"
+          (cd "$RUNNER_TEMP/strom-combined/server" && go build -p 1 -trimpath -o "$RUNNER_TEMP/save-combined" . && go test -p 1 -c ./indexer -o "$RUNNER_TEMP/bench-combined")
+          (cd server && go build -p 1 -trimpath -o "$RUNNER_TEMP/save-reverse" . && go test -p 1 -c ./indexer -o "$RUNNER_TEMP/bench-reverse")
+      - name: Actual framed multi-document workload and paired revision-scan costs
+        run: |
+          python3 test/compare_semantic_revision.py
