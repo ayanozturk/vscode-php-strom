@@ -1,4 +1,4 @@
-name: Editor CPU scheduling characterization
+name: Actual save semantic cache observations
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  schedule_probe:
+  cache_trace:
     if: github.event.pull_request.head.ref == 'test/combined-dec30-editor-integration'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -28,71 +28,68 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
           cache: true
-      - name: Build four exact source variants
+      - name: Build profile-only exact source variants
         run: |
           set -euo pipefail
           git diff --exit-code '50f9d3da3549c9626bffb41722790bc2ab100f6b' HEAD -- server mcp src package.json package-lock.json
           git worktree add --detach "$RUNNER_TEMP/strom-main" '7e8002a118c3a87fd080522809c9a681a476b668'
-          git worktree add --detach "$RUNNER_TEMP/strom-lifecycle" 'e3f7a5c4fab5c2775de9414abac195c5f24c0798'
-          git worktree add --detach "$RUNNER_TEMP/strom-diagnostics" '7e8002a118c3a87fd080522809c9a681a476b668'
-          git -C "$RUNNER_TEMP/strom-diagnostics" checkout '66ee7e76e39a293919f41927079e6803c65cc403' -- server/phpstrom/server_service_flow_preflight_test.go server/providers/service_container_diagnostics.go server/providers/service_flow_preflight_test.go
-          git -C "$RUNNER_TEMP/strom-diagnostics" checkout '283ab0061fa1aad9e06fe2bc605e94aa46b5d38f' -- server/providers/diagnostic_presentation_test.go server/providers/diagnostics.go
-          git -C "$RUNNER_TEMP/strom-diagnostics" diff --exit-code '66ee7e76e39a293919f41927079e6803c65cc403' -- server/phpstrom/server_service_flow_preflight_test.go server/providers/service_container_diagnostics.go server/providers/service_flow_preflight_test.go
-          git -C "$RUNNER_TEMP/strom-diagnostics" diff --exit-code '283ab0061fa1aad9e06fe2bc605e94aa46b5d38f' -- server/providers/diagnostic_presentation_test.go server/providers/diagnostics.go
-          printf 'Diagnostic-only variant paths:\n'
-          git -C "$RUNNER_TEMP/strom-diagnostics" diff --name-only '7e8002a118c3a87fd080522809c9a681a476b668'
-          for label in main; do
-            (cd "$RUNNER_TEMP/strom-$label/server" && go version && go build -p 1 -trimpath -o "$RUNNER_TEMP/save-$label" .)
+          git worktree add --detach "$RUNNER_TEMP/strom-combined" '50f9d3da3549c9626bffb41722790bc2ab100f6b'
+          python3 - <<'PY'
+          import os,pathlib
+          for label in ('main','combined'):
+              p=pathlib.Path(os.environ['RUNNER_TEMP'])/('strom-'+label)/'server/phpstrom/server.go'
+              s=p.read_text()
+              assert s.count('"io"')==1 and s.count('func (s *Server) Notify(method string, params interface{}) {')==1
+              s=s.replace('"io"','"io"\n\t"os"')
+              s=s.replace('func (s *Server) Notify(method string, params interface{}) {',
+                  '''func (s *Server) Notify(method string, params interface{}) {
+              if method == "phpstrom/saveAnalysisFinished" {
+                snapshot := s.handler.EditorTrace()
+                observation := map[string]any{"params":params, "indexer":snapshot.Indexer, "cache":snapshot.Cache, "revision":s.handler.idx.ExperimentRevision()}
+                b, err := json.Marshal(observation)
+                if err != nil { panic(err) }
+                fmt.Fprintln(os.Stderr, "STROM_OBSERVATION " + string(b))
+              }''')
+              p.write_text(s)
+              indexer=p.parent.parent/'indexer'/'indexer.go'
+              idx=indexer.read_text()
+              assert 'semanticRevision uint64' in idx
+              indexer.write_text(idx+'\nfunc (wi *WorkspaceIndexer) ExperimentRevision() uint64 { wi.mu.RLock(); defer wi.mu.RUnlock(); return wi.semanticRevision }\n')
+          PY
+          for label in main combined; do
+            (cd "$RUNNER_TEMP/strom-$label/server" && go version && go build -p 1 -trimpath -o "$RUNNER_TEMP/trace-$label" .)
           done
-          (cd server && go version && go build -p 1 -trimpath -o "$RUNNER_TEMP/save-combined" .)
-      - name: Counterbalanced same CPU and separated CPU actual processes
+      - name: Actual profile-only save cache and revision observations
         run: |
           python3 - <<'PY'
-          import json,os,statistics,subprocess
-          cpus=sorted(os.sched_getaffinity(0))
-          print('Available CPU count:',len(cpus))
-          if len(cpus)<3:
-              raise RuntimeError('Need at least 3 available CPUs for this controlled comparison')
-          server=','.join(map(str,cpus[:2]))
-          clients={'shared':server,'separated':str(cpus[2])}
+          import json,os,subprocess
+          cpus=sorted(os.sched_getaffinity(0))[:2]
+          pin=','.join(map(str,cpus))
           tmp=os.environ['RUNNER_TEMP']
-          seq='clean_save,dense_save,suppressed_save'
           rows=[]
-          for profile,reps in [(False,12),(True,6)]:
-              for pair in range(reps):
-                  for mode in (list(clients) if pair%2==0 else list(reversed(clients))):
-                      for label in (('main','combined') if pair%2==0 else ('combined','main')):
-                          env={**os.environ,'GOMAXPROCS':'2','STROM_SERVER_CPUS':server}
-                          env.pop('GODEBUG',None)
-                          if profile:
-                              env['STROM_GC_PROFILE']='1'
-                          else:
-                              env.pop('STROM_GC_PROFILE',None)
-                          raw=subprocess.check_output(['taskset','-c',clients[mode],'python3','test/measure_strom_sequence.py',f'{tmp}/save-{label}',seq],
-                            env=env,text=True,timeout=120)
-                          row=dict(profile=profile,pair=pair,mode=mode,label=label,**json.loads(raw))
-                          rows.append(row)
-                          print(json.dumps(row,separators=(',',':')),flush=True)
+          seq='clean_save,dense_save,suppressed_save'
+          for pair in range(12):
+              for label in (('main','combined') if pair%2==0 else ('combined','main')):
+                  env={**os.environ,'GOMAXPROCS':str(len(cpus)),'STROM_GC_PROFILE':'1'}
+                  raw=subprocess.check_output(['taskset','-c',pin,'python3','test/measure_strom_sequence.py',f'{tmp}/trace-{label}',seq],
+                    env=env,text=True,timeout=120)
+                  row=dict(pair=pair,label=label,**json.loads(raw))
+                  assert len(row['observations'])==9, row['observations']
+                  rows.append(row)
+                  print(json.dumps(row,separators=(',',':')),flush=True)
           assert len({json.dumps(r['hashes'],sort_keys=True) for r in rows})==1
           print('Exact semantic comparisons:',len(rows)*len(rows[0]['hashes']))
-          for mode in clients:
-              measured=[r for r in rows if r['mode']==mode and not r['profile']]
-              for metric in measured[0]['metrics']:
-                  before=[next(r['metrics'][metric] for r in measured if r['pair']==i and r['label']=='main') for i in range(12)]
-                  after=[next(r['metrics'][metric] for r in measured if r['pair']==i and r['label']=='combined') for i in range(12)]
-                  pct=[(a/b-1)*100 for b,a in zip(before,after)]
-                  print(json.dumps(dict(mode=mode,metric=metric,main_ms=statistics.median(before)/1e6,candidate_ms=statistics.median(after)/1e6,
-                    paired_change_median=statistics.median(pct),paired_change_min=min(pct),paired_change_max=max(pct),slower_pairs=sum(a>b for a,b in zip(after,before)))),flush=True)
-              for label in ('main','combined'):
-                  obs=[r for r in rows if r['mode']==mode and r['profile'] and r['label']==label]
-                  for metric in ('clean_save','dense_save','suppressed_save','changed_save_ack'):
-                      stages=[r['stages'][metric] for r in obs]
-                      def totals(s,role,i): return sum(v[i] for v in s['schedstat_delta'][role].values())/1e6
-                      print(json.dumps(dict(mode=mode,label=label,profile_observation=metric,
-                          ack_ms=[s['ack_ns']/1e6 for s in stages],
-                          server_run_ms=[totals(s,'server',0) for s in stages],
-                          server_runqueue_ms=[totals(s,'server',1) for s in stages],
-                          client_run_ms=[totals(s,'client',0) for s in stages],
-                          client_runqueue_ms=[totals(s,'client',1) for s in stages],
-                          ack_minus_pub_ms=[(s['ack_ns']-s['publication_ns'])/1e6 for s in stages])),flush=True)
+          names=['warm_tiny_save','warm_Clean.php','warm_Dense.php','warm_Suppressed.php','clean_save','dense_save','suppressed_save','editor_config_save','changed_save_ack']
+          for row in rows:
+              previous=None
+              for name,current in zip(names,row['observations']):
+                  assert current['params']['published'] is True
+                  delta={}
+                  if previous is not None:
+                      for group in ('cache','indexer'):
+                          delta[group]={k:v-previous[group][k] for k,v in current[group].items() if isinstance(v,int) and k in previous[group]}
+                      delta['revision']=current['revision']-previous['revision']
+                  previous=current
+                  if name in ('clean_save','dense_save','suppressed_save'):
+                      print(json.dumps(dict(pair=row['pair'],label=row['label'],operation=name,ack_ms=row['metrics'][name]/1e6,delta=delta)),flush=True)
           PY
