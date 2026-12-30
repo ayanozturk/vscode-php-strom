@@ -839,10 +839,10 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.10"
+      "minimatch": "^11.0.25"
     },
     "@vscode/vsce": {
-      "minimatch": "^11.0.10"
+      "minimatch": "^11.0.25"
     },
     "cross-spawn@^7.0.0": "^7.1.0",
     "terser": "^5.51.3"
