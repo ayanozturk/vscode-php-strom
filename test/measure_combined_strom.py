@@ -140,6 +140,8 @@ def run(binary):
         assert len(warm_refs)==301,len(warm_refs)
         warm_rename,_=w.request("textDocument/rename",rename_args)
         assert len(warm_rename["changes"][refs])==301
+        tiny_diagnostics,_,_,_=w.save(tiny)
+        assert tiny_diagnostics==[]
         warm_tiny,_=w.request("textDocument/documentSymbol",{"textDocument":{"uri":tiny}})
         assert warm_tiny
         diagnostics={}
