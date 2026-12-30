@@ -14,7 +14,7 @@ type Index struct {
 	// itself (not the symbol's FQN) so GetByName touches exactly one shard.
 	nameShards [shards]nameShard
 	muURI      sync.Mutex
-	uriToFQNs  map[string][]string
+	uriToFQNs  map[string][]string // published FQN slices are immutable; replace or delete only
 }
 
 type nameShard struct {
@@ -330,12 +330,13 @@ func (idx *Index) GetByURI(uri string) []*Symbol {
 		idx.muURI.Unlock()
 		return nil
 	}
-	// Snapshot to avoid holding muURI while acquiring shard locks.
-	fqnsCopy := append([]string(nil), fqns...)
+	// PutFile owns a new FQN slice on every publication, and RemoveFile
+	// only deletes the map entry. Holding this immutable slice snapshot is
+	// safe after unlocking, without allocating a copy before taking shard locks.
 	idx.muURI.Unlock()
 
-	all := make([]*Symbol, 0, len(fqnsCopy))
-	for _, fqn := range fqnsCopy {
+	all := make([]*Symbol, 0, len(fqns))
+	for _, fqn := range fqns {
 		s := idx.shardFor(fqn)
 		s.mu.RLock()
 		if sym := s.byFQN[fqn]; sym != nil {
