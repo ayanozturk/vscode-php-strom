@@ -859,38 +859,44 @@ type inlineDiagnosticSuppressions struct {
 
 func collectInlineDiagnosticSuppressions(text string) inlineDiagnosticSuppressions {
 	var suppressions inlineDiagnosticSuppressions
-	// Every recognized marker contains '@'. A typical marker-free buffer
-	// needs neither a line table allocation nor a lowercase copy.
-	if strings.IndexByte(text, '@') < 0 {
-		return suppressions
-	}
-	lineNo := uint32(0)
-	for line := range strings.SplitSeq(text, "\n") {
-		current := lineNo
-		lineNo++
-		if strings.IndexByte(line, '@') < 0 {
-			continue
+	var lineNo uint32
+	for {
+		// Skip every marker-free line in one pass over the prefix. Only
+		// lines containing at least one '@' need case-folding and checks.
+		marker := strings.IndexByte(text, '@')
+		if marker < 0 {
+			return suppressions
 		}
-		lower := strings.ToLower(line)
+		prefix := text[:marker]
+		lineNo += uint32(strings.Count(prefix, "\n"))
+		start := strings.LastIndexByte(prefix, '\n') + 1
+		end := len(text)
+		if newline := strings.IndexByte(text[marker:], '\n'); newline >= 0 {
+			end = marker + newline
+		}
+		lower := strings.ToLower(text[start:end])
 		ignoreLine := strings.Contains(lower, "@phpstan-ignore-line") ||
 			strings.Contains(lower, "@psalm-suppress") ||
 			strings.Contains(lower, "@phpcs:ignore")
 		ignoreNext := strings.Contains(lower, "@phpstan-ignore-next-line") ||
 			strings.Contains(lower, "@psalm-suppress-next-line")
-		if !ignoreLine && !ignoreNext {
-			continue
+		if ignoreLine || ignoreNext {
+			if suppressions.ignoreLines == nil {
+				suppressions.ignoreLines = make(map[uint32]struct{})
+			}
+			if ignoreLine {
+				suppressions.ignoreLines[lineNo] = struct{}{}
+			}
+			if ignoreNext {
+				suppressions.ignoreLines[lineNo+1] = struct{}{}
+			}
 		}
-		if suppressions.ignoreLines == nil {
-			suppressions.ignoreLines = make(map[uint32]struct{})
+		if end == len(text) {
+			return suppressions
 		}
-		if ignoreLine {
-			suppressions.ignoreLines[current] = struct{}{}
-		}
-		if ignoreNext {
-			suppressions.ignoreLines[current+1] = struct{}{}
-		}
+		text = text[end+1:]
+		lineNo++
 	}
-	return suppressions
 }
 
 func (s inlineDiagnosticSuppressions) filter(diags []lsp.Diagnostic) []lsp.Diagnostic {

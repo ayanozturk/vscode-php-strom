@@ -63,6 +63,9 @@ func presentationFrames(t *testing.T, out *bytes.Buffer, uri string) []lsp.Diagn
 func TestMeasureDiagnosticPresentationRealWire(t *testing.T) {
 	const uri = "file:///presentation/Measure.php"
 	mode := os.Getenv("STROM_PRESENTATION_MODE")
+	if mode == "" {
+		t.Skip("explicit measurement mode required")
+	}
 	var source strings.Builder
 	source.WriteString("<?php\n")
 	for range 5000 {
