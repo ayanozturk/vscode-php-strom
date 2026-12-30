@@ -5,7 +5,7 @@ go 1.27.0
 toolchain go1.27.5
 
 require (
-	github.com/ayanozturk/tusk v1.0.1-dev.11
+	github.com/ayanozturk/tusk v1.0.1-dev.12
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 )
 
