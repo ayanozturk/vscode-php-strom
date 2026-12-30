@@ -23,6 +23,11 @@ type Server struct {
 	mu      sync.Mutex // guards all writes to out
 	handler *Handler
 	reader  *bufio.Reader
+
+	// dispatchMu orders diagnostic publications against document lifecycle input.
+	dispatchMu      sync.Mutex
+	saveDiagnostics *saveDiagnosticsQueue
+	analyseSave     func(*saveDiagnosticsWork) ([]lsp.Diagnostic, func(bool))
 }
 
 // NewServer creates a Server that reads from in and writes to out.
@@ -35,6 +40,8 @@ func NewServer(in io.Reader, out io.Writer) *Server {
 
 // Run is the main read-dispatch-write loop. It blocks until EOF or a fatal error.
 func (s *Server) Run() error {
+	stopSaves := s.startSaveDiagnostics()
+	defer stopSaves()
 	for {
 		msg, err := s.readMessage()
 		if err != nil {
@@ -67,6 +74,9 @@ func (s *Server) Notify(method string, params interface{}) {
 // ─── Internal ─────────────────────────────────────────────────────────────────
 
 func (s *Server) dispatch(raw []byte) {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+
 	var msg lsp.RequestMessage
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		log.Printf("unmarshal request: %v", err)

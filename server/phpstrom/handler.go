@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,21 +31,24 @@ type Handler struct {
 	prov      *providers.Registry
 	runtimeMu sync.RWMutex
 
-	workspaceDiagnosticsMu sync.Mutex
-	workspaceIndexMu       sync.Mutex
-	workspaceRequestMu     sync.Mutex
-	workspaceRequestActive bool
-	workspaceRequestQueued bool
-	workspaceRequestIndex  bool
-	publishedDiagnosticsMu sync.Mutex
-	publishedDiagnostics   map[string]struct{}
-	documentAnalysisMu     sync.Mutex
-	documentAnalysisTimers map[string]*scheduledDocumentWork
-	documentAnalysisSem    chan struct{}
-	initialIndexing        atomic.Bool
-	initialIndexDone       chan struct{}
-	initialIndexDoneOnce   sync.Once
-	trace                  *editorTraceRecorder
+	workspaceDiagnosticsMu  sync.Mutex
+	workspaceIndexMu        sync.Mutex
+	workspaceRequestMu      sync.Mutex
+	workspaceRequestActive  bool
+	workspaceRequestQueued  bool
+	workspaceRequestIndex   bool
+	publishedDiagnosticsMu  sync.Mutex
+	publishedDiagnostics    map[string]struct{}
+	documentIndexMu         sync.Mutex // orders scheduled document index writes with save and close
+	documentAnalysisMu      sync.Mutex
+	documentAnalysisTimers  map[string]*scheduledDocumentWork
+	documentAnalysisSem     chan struct{}
+	initialIndexing         atomic.Bool
+	initialIndexDone        chan struct{}
+	initialIndexDoneOnce    sync.Once
+	trace                   *editorTraceRecorder
+	pendingSaveDiagnostics  map[string]*saveDiagnosticsWork // guarded by server dispatchMu
+	saveDiagnosticsRevision uint64                          // guarded by server dispatchMu
 }
 
 const workspaceDiagnosticsLimit = 20_000
@@ -120,6 +124,7 @@ func NewHandler(srv *Server) *Handler {
 		documentAnalysisSem:    make(chan struct{}, maxDocumentAnalysisWorkers),
 		initialIndexDone:       make(chan struct{}),
 		trace:                  &editorTraceRecorder{},
+		pendingSaveDiagnostics: make(map[string]*saveDiagnosticsWork),
 	}
 	startMemoryWatchdog()
 
@@ -289,6 +294,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 			log.Printf("didOpen: %v", err)
 			return
 		}
+		h.invalidateSavedDiagnostics(p.TextDocument.URI)
 		doc := h.documents.Open(p.TextDocument)
 		if h.cfg.Diagnostics.Run == "onType" {
 			h.scheduleDocumentAnalysis(doc.URI, doc.Version, 0)
@@ -302,6 +308,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 			log.Printf("didChange: %v", err)
 			return
 		}
+		h.invalidateSavedDiagnostics(p.TextDocument.URI)
 		doc := h.documents.Change(p.TextDocument.URI, p.TextDocument.Version, p.ContentChanges)
 		if h.cfg.Diagnostics.Run == "onType" {
 			h.scheduleDocumentAnalysis(doc.URI, doc.Version, onTypeAnalysisDelay)
@@ -320,23 +327,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 					doc = updated
 				}
 			}
-			published := false
-			h.runDocumentAnalysis(func() {
-				h.idx.IndexDocument(doc.URI, doc.Text)
-				published = h.publishDiagnostics(doc.URI, doc.Text, doc.Version)
-			})
-			h.srv.Notify("phpstrom/saveAnalysisFinished", saveAnalysisFinishedParams{
-				URI:       doc.URI,
-				Published: published,
-			})
-			outcome := "stale_dropped"
-			if published {
-				outcome = "published"
-			}
-			h.trace.record(EditorTraceEvent{
-				Operation: "save_analysis", Outcome: outcome, URI: doc.URI, Version: doc.Version,
-				DurationMicros: time.Since(started).Microseconds(),
-			})
+			h.saveDocument(*doc, started)
 		}
 
 	case "textDocument/didClose":
@@ -344,18 +335,21 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return
 		}
+		h.invalidateSavedDiagnostics(p.TextDocument.URI)
 		_, wasOpen := h.documents.Get(p.TextDocument.URI)
 		h.documents.Close(p.TextDocument.URI)
 		h.cancelDocumentAnalysis(p.TextDocument.URI)
 		h.prov.Diagnostics.Forget(p.TextDocument.URI)
 		if wasOpen {
 			if text, err := h.readDocumentTextFromDisk(p.TextDocument.URI); err == nil {
-				h.idx.IndexDocument(p.TextDocument.URI, text)
+				h.indexDocument(p.TextDocument.URI, text)
 				h.publishWorkspaceDocumentDiagnostics(p.TextDocument.URI, text)
 				return
 			}
 		}
+		h.documentIndexMu.Lock()
 		h.idx.RemoveDocument(p.TextDocument.URI)
+		h.documentIndexMu.Unlock()
 		h.notifyDiagnostics(p.TextDocument.URI, []lsp.Diagnostic{})
 
 	case "workspace/didChangeConfiguration":
@@ -367,6 +361,8 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		}
 		h.runtimeMu.Lock()
 		beforeDiagnostics := workspaceDiagnosticsFingerprint(h.cfg)
+		beforeFiles := h.cfg.Files
+		beforeIncludePaths := h.cfg.Environment.IncludePaths
 		beforeStubs := strings.Join(h.cfg.Stubs, "\x00")
 		beforePHPVersion := h.cfg.resolvePHPVersion(h.idx.WorkspaceFolders())
 		h.cfg.Update(p.Settings)
@@ -376,10 +372,22 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		if beforeStubs != strings.Join(h.cfg.Stubs, "\x00") || beforePHPVersion != phpVersion {
 			h.idx.SetStubs(h.cfg.Stubs, phpVersion)
 		}
-		h.prov = providers.NewRegistry(h.idx, h.cfg.toProviderConfig(folders))
-		afterDiagnostics := workspaceDiagnosticsFingerprint(h.cfg)
+		diagnosticsChanged := !bytes.Equal(beforeDiagnostics, workspaceDiagnosticsFingerprint(h.cfg))
+		discoveryChanged := beforeFiles.MaxSize != h.cfg.Files.MaxSize ||
+			!slices.Equal(beforeFiles.Associations, h.cfg.Files.Associations) ||
+			!slices.Equal(beforeFiles.Exclude, h.cfg.Files.Exclude) ||
+			!slices.Equal(beforeIncludePaths, h.cfg.Environment.IncludePaths)
+		providerConfig := h.cfg.toProviderConfig(folders)
+		if diagnosticsChanged || discoveryChanged {
+			h.prov = providers.NewRegistry(h.idx, providerConfig)
+		} else {
+			// Keep analysis snapshots and let in-flight saves warm the same
+			// cache when only unrelated editor preferences have changed.
+			h.prov = h.prov.WithEditorConfig(providerConfig)
+		}
 		h.runtimeMu.Unlock()
-		if !bytes.Equal(beforeDiagnostics, afterDiagnostics) {
+		if diagnosticsChanged {
+			h.invalidateSaveDiagnosticsRevision()
 			h.requestWorkspaceDiagnostics(false)
 		}
 
@@ -403,6 +411,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 			next = append(next, indexer.WorkspaceFolder{URI: string(folder.URI), Name: folder.Name})
 		}
 		h.idx.SetWorkspaceFolders(next)
+		h.invalidateSaveDiagnosticsRevision()
 		h.runtimeMu.Lock()
 		h.prov = providers.NewRegistry(h.idx, h.cfg.toProviderConfig(next))
 		scanOnStart := h.cfg.Diagnostics.WorkspaceScanOnStart
@@ -427,6 +436,7 @@ func (h *Handler) HandleNotification(method string, raw json.RawMessage) {
 		h.requestWorkspaceDiagnostics(true)
 
 	case "exit":
+		clear(h.pendingSaveDiagnostics)
 		h.cancelAllDocumentAnalysis()
 	}
 }
@@ -444,6 +454,7 @@ func (h *Handler) initialize(raw json.RawMessage) (any, *lsp.ResponseError) {
 		folders[i] = indexer.WorkspaceFolder{URI: f.URI, Name: f.Name}
 	}
 	h.idx.SetWorkspaceFolders(folders)
+	h.invalidateSaveDiagnosticsRevision()
 	h.cfg.ApplyInitOptions(p.InitializationOptions)
 	h.idx.UpdateConfig(h.cfg.toIndexerConfig())
 	phpVersion := h.cfg.resolvePHPVersion(folders)
@@ -538,30 +549,20 @@ func (h *Handler) scheduleDocumentWork(uri string, version int, delay time.Durat
 		}
 	}
 	scheduledAt := time.Now()
-	var timer *time.Timer
-	timer = time.AfterFunc(delay, func() {
-		h.documentAnalysisMu.Lock()
-		if scheduled := h.documentAnalysisTimers[uri]; scheduled != nil && scheduled.timer == timer {
-			delete(h.documentAnalysisTimers, uri)
-		}
-		h.documentAnalysisMu.Unlock()
-
+	work := &scheduledDocumentWork{version: version, scheduledAt: scheduledAt}
+	work.timer = time.AfterFunc(delay, func() {
 		if h.initialIndexing.Load() {
 			<-h.initialIndexDone
 		}
 
-		doc, ok := h.documents.Snapshot(uri)
-		if !ok || doc.Version != version {
-			h.trace.record(EditorTraceEvent{
-				Operation: "document_analysis", Outcome: "stale_before_start", URI: uri, Version: version,
-				QueueMicros: time.Since(scheduledAt).Microseconds(),
-			})
-			return
-		}
 		started := time.Now()
-		outcome := "indexed"
+		outcome := "stale_before_start"
 		h.runDocumentAnalysis(func() {
-			h.idx.IndexDocument(doc.URI, doc.Text)
+			doc, ok := h.indexScheduledDocument(uri, work)
+			if !ok {
+				return
+			}
+			outcome = "indexed"
 			if publishDiagnostics {
 				if h.publishDiagnostics(doc.URI, doc.Text, doc.Version) {
 					outcome = "published"
@@ -574,14 +575,37 @@ func (h *Handler) scheduleDocumentWork(uri string, version int, delay time.Durat
 			Operation: "document_analysis", Outcome: outcome, URI: uri, Version: version,
 			DurationMicros: time.Since(started).Microseconds(), QueueMicros: started.Sub(scheduledAt).Microseconds(),
 		})
-		h.documentAnalysisMu.Lock()
-		if scheduled := h.documentAnalysisTimers[uri]; scheduled != nil && scheduled.timer == timer {
-			delete(h.documentAnalysisTimers, uri)
-		}
-		h.documentAnalysisMu.Unlock()
 	})
-	h.documentAnalysisTimers[uri] = &scheduledDocumentWork{timer: timer, version: version, scheduledAt: scheduledAt}
+	h.documentAnalysisTimers[uri] = work
 	h.documentAnalysisMu.Unlock()
+}
+
+func (h *Handler) indexDocument(uri, text string) {
+	h.documentIndexMu.Lock()
+	defer h.documentIndexMu.Unlock()
+	h.idx.IndexDocument(uri, text)
+}
+
+func (h *Handler) indexScheduledDocument(uri string, work *scheduledDocumentWork) (Document, bool) {
+	h.documentIndexMu.Lock()
+	defer h.documentIndexMu.Unlock()
+
+	// Keep the timer visible until its index write takes ownership. A save
+	// can then cancel a callback already waiting even when Timer.Stop fails.
+	h.documentAnalysisMu.Lock()
+	if h.documentAnalysisTimers[uri] != work {
+		h.documentAnalysisMu.Unlock()
+		return Document{}, false
+	}
+	delete(h.documentAnalysisTimers, uri)
+	h.documentAnalysisMu.Unlock()
+
+	doc, ok := h.documents.Snapshot(uri)
+	if !ok || doc.Version != work.version {
+		return Document{}, false
+	}
+	h.idx.IndexDocument(uri, doc.Text)
+	return doc, true
 }
 
 func (h *Handler) runDocumentAnalysis(fn func()) {

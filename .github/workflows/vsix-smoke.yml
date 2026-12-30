@@ -34,7 +34,7 @@ jobs:
           npm ci
           npm run lint
           npm run compile
-          node --test test/mcp.cjs
+          node --test test/mcp.cjs test/save-status.cjs
           (cd mcp && GOWORK=off go test ./...)
       - name: Build the release-shaped VSIX
         env:
