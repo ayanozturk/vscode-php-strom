@@ -789,28 +789,23 @@ func (wi *WorkspaceIndexer) recordSemanticChangesLocked(changes analyse.ProjectI
 
 func (wi *WorkspaceIndexer) documentSemanticRevisionLocked(text string) uint64 {
 	wi.trace.revisionChecks.Add(1)
-	revision := wi.semanticBase
-	matched := false
-	for _, change := range wi.semanticChanges {
-		if semanticChangeAffectsText(text, change.dependencyNames) {
-			revision = change.revision
-			matched = true
-		}
+	if len(wi.semanticChanges) == 0 {
+		return wi.semanticBase
 	}
-	if matched {
-		wi.trace.dependencyMatches.Add(1)
-	}
-	return revision
-}
 
-func semanticChangeAffectsText(text string, dependencyNames []string) bool {
+	// The newest matching event wins. Check it first and fold the source
+	// once, using the same byte boundaries as the other identifier scans.
 	text = strings.ToLower(text)
-	for _, name := range dependencyNames {
-		if containsPHPIdentifier(text, name) {
-			return true
+	for i := len(wi.semanticChanges) - 1; i >= 0; i-- {
+		change := wi.semanticChanges[i]
+		for _, name := range change.dependencyNames {
+			if containsPHPIdentifier(text, name) {
+				wi.trace.dependencyMatches.Add(1)
+				return change.revision
+			}
 		}
 	}
-	return false
+	return wi.semanticBase
 }
 
 func projectIndexKey(uri string) string {

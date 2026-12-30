@@ -130,13 +130,17 @@ func TestSemanticChangeDependencyOverflowFallsBackToGlobalRevision(t *testing.T)
 
 func TestSemanticChangeAffectsPHPIdentifiersCaseInsensitively(t *testing.T) {
 	text := "<?php\nuse App\\Domain\\BaseRecord;\n$record->SAVE();\n"
-	if !semanticChangeAffectsText(text, []string{"app\\domain\\baserecord"}) {
+	matches := func(name string) bool {
+		wi := WorkspaceIndexer{semanticChanges: []semanticChangeEvent{{revision: 1, dependencyNames: []string{name}}}}
+		return wi.documentSemanticRevisionLocked(text) == 1
+	}
+	if !matches("app\\domain\\baserecord") {
 		t.Fatal("expected qualified class dependency to match case-insensitively")
 	}
-	if !semanticChangeAffectsText(text, []string{"save"}) {
+	if !matches("save") {
 		t.Fatal("expected member dependency to match case-insensitively")
 	}
-	if semanticChangeAffectsText(text, []string{"base"}) {
+	if matches("base") {
 		t.Fatal("did not expect partial identifier substring to match")
 	}
 }
