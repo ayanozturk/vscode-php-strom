@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import glob
 import queue
 import re
 import subprocess
@@ -31,10 +32,12 @@ class Wire:
     def __init__(self, binary):
         self.profile = os.environ.get("STROM_GC_PROFILE") == "1"
         self.origin = time.monotonic_ns()
-        self.p = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        command = ["taskset","-c",os.environ["STROM_SERVER_CPUS"],binary]
+        self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE if self.profile else subprocess.DEVNULL)
         self.gc = []
         self.stages = {}
+        self.before = {}
         if self.profile:
             self.gc_reader = threading.Thread(target=self.read_gc, daemon=True)
             self.gc_reader.start()
@@ -48,6 +51,22 @@ class Wire:
             if re.match(r"gc \d+ @", line):
                 self.gc.append({"at":time.monotonic_ns()-self.origin, "trace":line})
 
+    def sched(self, pid):
+        result={}
+        for path in glob.glob(f"/proc/{pid}/task/*/schedstat"):
+            try:
+                with open(path) as f:
+                    vals=[int(x) for x in f.read().split()]
+                result[path.split("/")[-2]]=vals[:3]
+            except FileNotFoundError:
+                pass
+        return result
+
+    def snapshot(self):
+        if not self.profile:
+            return
+        self.before={"server":self.sched(self.p.pid),"client":self.sched(os.getpid())}
+
     def record(self, label, start, end, extra=None):
         if not self.profile:
             return
@@ -60,7 +79,12 @@ class Wire:
                         rss[key] = int(value.split()[0])
         except FileNotFoundError:
             pass
-        self.stages[label] = {"start":start-self.origin,"end":end-self.origin,**rss,**(extra or {})}
+        after={"server":self.sched(self.p.pid),"client":self.sched(os.getpid())}
+        deltas={}
+        for role, vals in after.items():
+            base=self.before.get(role,{})
+            deltas[role]={tid:[v[i]-base.get(tid,[0,0,0])[i] for i in range(3)] for tid,v in vals.items()}
+        self.stages[label] = {"schedstat_delta":deltas,"start":start-self.origin,"end":end-self.origin,**rss,**(extra or {})}
 
     def read(self):
         try:
@@ -106,6 +130,7 @@ class Wire:
         self.send("textDocument/didOpen", {"textDocument":{"uri":uri,"languageId":"php","version":1,"text":source}})
 
     def request(self, method, params, label=None):
+        self.snapshot()
         start=time.monotonic_ns()
         ident=self.send(method,params,True)
         value, now=self.next()
@@ -114,6 +139,7 @@ class Wire:
         return value["result"],now-start
 
     def save(self, uri, foreground=None, config=False, label=None):
+        self.snapshot()
         start=time.monotonic_ns()
         if config:
             self.send("workspace/didChangeConfiguration", {"settings":{"completion":{"maxItems":2},"format":{"tabSize":2}}})

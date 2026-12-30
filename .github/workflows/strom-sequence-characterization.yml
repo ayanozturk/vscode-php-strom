@@ -1,4 +1,4 @@
-name: Multi-document editor save sequence characterization
+name: Editor CPU scheduling characterization
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  sequence:
+  schedule_probe:
     if: github.event.pull_request.head.ref == 'test/combined-dec30-editor-integration'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -41,68 +41,58 @@ jobs:
           git -C "$RUNNER_TEMP/strom-diagnostics" diff --exit-code '283ab0061fa1aad9e06fe2bc605e94aa46b5d38f' -- server/providers/diagnostic_presentation_test.go server/providers/diagnostics.go
           printf 'Diagnostic-only variant paths:\n'
           git -C "$RUNNER_TEMP/strom-diagnostics" diff --name-only '7e8002a118c3a87fd080522809c9a681a476b668'
-          for label in main lifecycle diagnostics; do
+          for label in main; do
             (cd "$RUNNER_TEMP/strom-$label/server" && go version && go build -p 1 -trimpath -o "$RUNNER_TEMP/save-$label" .)
           done
           (cd server && go version && go build -p 1 -trimpath -o "$RUNNER_TEMP/save-combined" .)
-      - name: Counterbalanced multi-document sequences and separate GC and wire observations
+      - name: Counterbalanced same CPU and separated CPU actual processes
         run: |
           python3 - <<'PY'
           import json,os,statistics,subprocess
-          cpus=sorted(os.sched_getaffinity(0))[:2]
-          assert len(cpus)==2
-          pin=','.join(map(str,cpus))
+          cpus=sorted(os.sched_getaffinity(0))
+          print('Available CPU count:',len(cpus))
+          if len(cpus)<3:
+              raise RuntimeError('Need at least 3 available CPUs for this controlled comparison')
+          server=','.join(map(str,cpus[:2]))
+          clients={'shared':server,'separated':str(cpus[2])}
           tmp=os.environ['RUNNER_TEMP']
-          orders=[('main','lifecycle','combined','diagnostics'),
-                  ('lifecycle','diagnostics','main','combined'),
-                  ('diagnostics','combined','lifecycle','main'),
-                  ('combined','main','diagnostics','lifecycle')]
-          sequences=[('clean_save','dense_save','suppressed_save'),
-                     ('suppressed_save','dense_save','clean_save'),
-                     ('dense_save','suppressed_save','clean_save'),
-                     ('clean_save','suppressed_save','dense_save')]
+          seq='clean_save,dense_save,suppressed_save'
           rows=[]
-          for prof, reps in [(False,8),(True,4)]:
+          for profile,reps in [(False,12),(True,6)]:
               for pair in range(reps):
-                  for k in range(len(sequences)):
-                      si=(pair+k)%len(sequences)
-                      seq=sequences[si]
-                      order=orders[(pair+si)%4]
-                      if pair>=4: order=tuple(reversed(order))
-                      for label in order:
-                          env={**os.environ,'GOMAXPROCS':'2'}
-                          if prof:
+                  for mode in (list(clients) if pair%2==0 else list(reversed(clients))):
+                      for label in (('main','combined') if pair%2==0 else ('combined','main')):
+                          env={**os.environ,'GOMAXPROCS':'2','STROM_SERVER_CPUS':server}
+                          env.pop('GODEBUG',None)
+                          if profile:
                               env['STROM_GC_PROFILE']='1'
-                              env['GODEBUG']='gctrace=1'
                           else:
                               env.pop('STROM_GC_PROFILE',None)
-                              env.pop('GODEBUG',None)
-                          raw=subprocess.check_output(['taskset','-c',pin,'python3','test/measure_strom_sequence.py',f'{tmp}/save-{label}',','.join(seq)],
+                          raw=subprocess.check_output(['taskset','-c',clients[mode],'python3','test/measure_strom_sequence.py',f'{tmp}/save-{label}',seq],
                             env=env,text=True,timeout=120)
-                          row=dict(profile=prof,pair=pair,sequence=si,label=label,**json.loads(raw))
+                          row=dict(profile=profile,pair=pair,mode=mode,label=label,**json.loads(raw))
                           rows.append(row)
                           print(json.dumps(row,separators=(',',':')),flush=True)
           assert len({json.dumps(r['hashes'],sort_keys=True) for r in rows})==1
-          assert len({json.dumps(r['fixture_bytes'],sort_keys=True) for r in rows})==1
-          print('Exact full wire hash equivalence:',len(rows),'processes;',len(rows)*len(rows[0]['hashes']),'hash comparisons')
-          for si in range(len(sequences)):
-              measured=[r for r in rows if r['sequence']==si and not r['profile']]
+          print('Exact semantic comparisons:',len(rows)*len(rows[0]['hashes']))
+          for mode in clients:
+              measured=[r for r in rows if r['mode']==mode and not r['profile']]
               for metric in measured[0]['metrics']:
-                  before=[next(r['metrics'][metric] for r in measured if r['pair']==i and r['label']=='main') for i in range(8)]
-                  for label in ('lifecycle','diagnostics','combined'):
-                      after=[next(r['metrics'][metric] for r in measured if r['pair']==i and r['label']==label) for i in range(8)]
-                      pct=[(a/b-1)*100 for b,a in zip(before,after)]
-                      print(json.dumps(dict(sequence=si,metric=metric,label=label,main_ms=statistics.median(before)/1e6,candidate_ms=statistics.median(after)/1e6,
-                        paired_change_median=statistics.median(pct),paired_change_min=min(pct),paired_change_max=max(pct),
-                        slower_pairs=sum(a>b for a,b in zip(after,before)))),flush=True)
-              for label in ('main','lifecycle','diagnostics','combined'):
-                  obs=[r for r in rows if r['sequence']==si and r['profile'] and r['label']==label]
+                  before=[next(r['metrics'][metric] for r in measured if r['pair']==i and r['label']=='main') for i in range(12)]
+                  after=[next(r['metrics'][metric] for r in measured if r['pair']==i and r['label']=='combined') for i in range(12)]
+                  pct=[(a/b-1)*100 for b,a in zip(before,after)]
+                  print(json.dumps(dict(mode=mode,metric=metric,main_ms=statistics.median(before)/1e6,candidate_ms=statistics.median(after)/1e6,
+                    paired_change_median=statistics.median(pct),paired_change_min=min(pct),paired_change_max=max(pct),slower_pairs=sum(a>b for a,b in zip(after,before)))),flush=True)
+              for label in ('main','combined'):
+                  obs=[r for r in rows if r['mode']==mode and r['profile'] and r['label']==label]
                   for metric in ('clean_save','dense_save','suppressed_save','changed_save_ack'):
                       stages=[r['stages'][metric] for r in obs]
-                      gc=[sum(s['start']<=e['at']<=s['end'] for e in r['gc']) for r,s in zip(obs,stages)]
-                      print(json.dumps(dict(sequence=si,label=label,profile_observation=metric,gc_completion_events=gc,
-                         ack_ms=[s['ack_ns']/1e6 for s in stages],
-                         ack_minus_publication_ms=[(s['ack_ns']-s['publication_ns'])/1e6 for s in stages],
-                         foreground_ms=[s['foreground_ns']/1e6 if s['foreground_ns'] is not None else None for s in stages],
-                         rss_kib=[s.get('VmRSS') for s in stages],peak_rss_kib=[s.get('VmHWM') for s in stages])),flush=True)
+                      def totals(s,role,i): return sum(v[i] for v in s['schedstat_delta'][role].values())/1e6
+                      print(json.dumps(dict(mode=mode,label=label,profile_observation=metric,
+                          ack_ms=[s['ack_ns']/1e6 for s in stages],
+                          server_run_ms=[totals(s,'server',0) for s in stages],
+                          server_runqueue_ms=[totals(s,'server',1) for s in stages],
+                          client_run_ms=[totals(s,'client',0) for s in stages],
+                          client_runqueue_ms=[totals(s,'client',1) for s in stages],
+                          ack_minus_pub_ms=[(s['ack_ns']-s['publication_ns'])/1e6 for s in stages])),flush=True)
           PY
