@@ -734,8 +734,7 @@ func (p *DiagnosticsProvider) analyseParsed(cacheKey, filename, text string, nod
 		return nil
 	}
 	var diagnostics []goparser.Diagnostic
-	suppressions := collectInlineDiagnosticSuppressions(text)
-	positions := newSourcePositionMapper(text)
+	var positions sourcePositionMapper
 
 	var source []byte
 	if parsed != nil && parsed.File != nil && len(parsed.File.Source) == len(text) {
@@ -751,6 +750,9 @@ func (p *DiagnosticsProvider) analyseParsed(cacheKey, filename, text string, nod
 	analysisCtx.AnalysisLevel = p.cfg.AnalysisLevel
 	analysisCtx.DisabledIssueCodes = p.cfg.disabledAnalysisIssueCodes()
 	for _, issue := range analyse.FilterIssues(runAnalysisRulesForSource(filename, source, nodes, parsed, analysisCtx), p.cfg.DiagnosticsOverrides) {
+		if positions.lineStarts == nil {
+			positions = newSourcePositionMapper(text)
+		}
 		// nil source skips AsDiagnostic's per-issue rescan of the whole
 		// document; the span comes from the mapper's line table instead.
 		d := issue.AsDiagnostic(nil, "phpstrom")
@@ -760,6 +762,9 @@ func (p *DiagnosticsProvider) analyseParsed(cacheKey, filename, text string, nod
 
 	if !p.cfg.DisabledAnalysis.Style && !isVendoredAnalysisPath(filename) {
 		for _, issue := range style.FilterIssues(style.RunSelectedRules(filename, source, nodes, []string{"all"}), p.cfg.DiagnosticsOverrides) {
+			if positions.lineStarts == nil {
+				positions = newSourcePositionMapper(text)
+			}
 			d := issue.AsDiagnostic(nil, "phpstrom")
 			d.Span = positions.byteSpanFromRunePositions(issue.Line, issue.Column, issue.EndLine, issue.EndColumn)
 			diagnostics = append(diagnostics, d)
@@ -771,12 +776,24 @@ func (p *DiagnosticsProvider) analyseParsed(cacheKey, filename, text string, nod
 			diagnostics = append(diagnostics, pe.AsDiagnostic(filename, "phpstrom"))
 		}
 	}
+	// A clean document has no spans or suppression targets. Keep the existing
+	// non-nil empty result without scanning its text again for presentation.
+	if len(diagnostics) == 0 {
+		return []lsp.Diagnostic{}
+	}
+	if positions.lineStarts == nil {
+		positions = newSourcePositionMapper(text)
+	}
 	goparser.Sort(diagnostics)
 	diags := make([]lsp.Diagnostic, 0, len(diagnostics))
 	for _, diagnostic := range diagnostics {
 		diags = append(diags, positions.toLSPDiagnostic(diagnostic))
 	}
-	return suppressions.filter(filterResolvedServiceMethodDiagnostics(filename, nodes, analysisCtx, diags))
+	diags = filterResolvedServiceMethodDiagnostics(filename, nodes, analysisCtx, diags)
+	if len(diags) == 0 {
+		return diags
+	}
+	return collectInlineDiagnosticSuppressions(text).filter(diags)
 }
 
 func (c Config) disabledAnalysisIssueCodes() map[string]bool {
@@ -841,25 +858,45 @@ type inlineDiagnosticSuppressions struct {
 }
 
 func collectInlineDiagnosticSuppressions(text string) inlineDiagnosticSuppressions {
-	suppressions := inlineDiagnosticSuppressions{ignoreLines: make(map[uint32]struct{})}
-	for idx, line := range strings.Split(text, "\n") {
-		// Every marker below contains '@'; skip the lowercase copy otherwise.
-		if strings.IndexByte(line, '@') < 0 {
-			continue
+	var suppressions inlineDiagnosticSuppressions
+	var lineNo uint32
+	for {
+		// Skip every marker-free line in one pass over the prefix. Only
+		// lines containing at least one '@' need case-folding and checks.
+		marker := strings.IndexByte(text, '@')
+		if marker < 0 {
+			return suppressions
 		}
-		lower := strings.ToLower(line)
-		lineNo := uint32(idx)
-		if strings.Contains(lower, "@phpstan-ignore-line") ||
+		prefix := text[:marker]
+		lineNo += uint32(strings.Count(prefix, "\n"))
+		start := strings.LastIndexByte(prefix, '\n') + 1
+		end := len(text)
+		if newline := strings.IndexByte(text[marker:], '\n'); newline >= 0 {
+			end = marker + newline
+		}
+		lower := strings.ToLower(text[start:end])
+		ignoreLine := strings.Contains(lower, "@phpstan-ignore-line") ||
 			strings.Contains(lower, "@psalm-suppress") ||
-			strings.Contains(lower, "@phpcs:ignore") {
-			suppressions.ignoreLines[lineNo] = struct{}{}
+			strings.Contains(lower, "@phpcs:ignore")
+		ignoreNext := strings.Contains(lower, "@phpstan-ignore-next-line") ||
+			strings.Contains(lower, "@psalm-suppress-next-line")
+		if ignoreLine || ignoreNext {
+			if suppressions.ignoreLines == nil {
+				suppressions.ignoreLines = make(map[uint32]struct{})
+			}
+			if ignoreLine {
+				suppressions.ignoreLines[lineNo] = struct{}{}
+			}
+			if ignoreNext {
+				suppressions.ignoreLines[lineNo+1] = struct{}{}
+			}
 		}
-		if strings.Contains(lower, "@phpstan-ignore-next-line") ||
-			strings.Contains(lower, "@psalm-suppress-next-line") {
-			suppressions.ignoreLines[lineNo+1] = struct{}{}
+		if end == len(text) {
+			return suppressions
 		}
+		text = text[end+1:]
+		lineNo++
 	}
-	return suppressions
 }
 
 func (s inlineDiagnosticSuppressions) filter(diags []lsp.Diagnostic) []lsp.Diagnostic {
