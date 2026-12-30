@@ -27,12 +27,12 @@ jobs:
         run: |
           set -euo pipefail
           base=59bb88612f64c38b6f2901376c98ecffc1f72550
-          test "$(git rev-parse HEAD^)" = "$base"
-          printf '%s\n' server/indexer/indexer.go server/indexer/semantic_revision_order_test.go |
+          git merge-base --is-ancestor "$base" HEAD
+          printf '%s\n' server/indexer/indexer.go server/indexer/revision_test.go server/indexer/semantic_revision_order_test.go |
             diff -u - <(git diff --name-only "$base" HEAD -- server src mcp package.json package-lock.json)
           cd server
           go version
-          test -z "$(gofmt -l indexer/indexer.go indexer/semantic_revision_order_test.go)"
+          test -z "$(gofmt -l indexer/indexer.go indexer/revision_test.go indexer/semantic_revision_order_test.go)"
           go test -p 2 ./...
           go vet -p 2 ./...
           go test -p 2 -race ./indexer ./phpstrom -run 'Test(DocumentSemanticRevision|.*Semantic|.*Save)' -count 2
