@@ -822,7 +822,7 @@
     "test": "npm run compile && npm run package && node ./out/test/runTest.js"
   },
   "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
