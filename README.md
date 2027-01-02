@@ -1,4 +1,8 @@
-# PHP Strom
+<p align="center">
+  <img src="phpstrom-logo.png" alt="PHP Strom logo" width="180">
+</p>
+
+<h1 align="center">PHP Strom</h1>
 
 Open-source PHP language support for VS Code. A TypeScript client talks to a bundled Go language server that runs [tusk](https://github.com/ayanozturk/tusk) for parsing, indexing, and diagnostics.
 
@@ -33,6 +37,20 @@ manual Tusk entry you previously added if you see duplicate servers.
 - Document outline and workspace symbol search
 - Problems view (list/tree, path/regex/error filters) and status for indexing/analysis
 - Commands: restart server, clear cache, re-index, refresh problems scan
+
+## PHPStan rule-class parity
+
+The latest canonical [Tusk PHPStan rule-class ledger](https://github.com/ayanozturk/tusk/blob/main/docs/phpstan-rule-coverage.md) tracks PHPStan 2.4.1's 330 distinct stock rule classes across levels 0–10:
+
+| Class status | Classes | Share of 330 |
+| --- | ---: | ---: |
+| Full | 4 | 1.2% |
+| Partial | 21 | 6.4% |
+| Unsupported | 0 | 0.0% |
+| Unreviewed | 305 | 92.4% |
+| **Total** | **330** | **100%** |
+
+This is the upstream **Tusk main** snapshot, not a coverage claim for the extension package. PHP Strom 1.1.15 currently pins bundled Tusk `v1.0.1-dev.11` in `server/go.mod`; the table does not imply that release contains every change in the latest ledger. Counts are PHPStan rule classes, not the 1,196 pinned fixture executions. Keep this snapshot aligned with Tusk's canonical ledger when the upstream class inventory or statuses change; link the exact ledger rather than duplicating detailed rule decisions here.
 
 ## Install
 
